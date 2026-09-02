@@ -76,7 +76,7 @@ contracts, and the config-to-source-to-native generator pattern.
 .claude-plugin/     plugin manifest and the marketplace catalog (source ".")
 skills/             the moji skills
 src/dttah.pth       registers the codecs at interpreter startup
-src/dttah/          the package: codecs (atoms), moji, and the registry
+src/dttah/          the package: codecs (atoms), moji (library in moji/_jit.py), registry in _codecs.py
 examples/           files written in an experiment's syntax
 tests/
 ```
@@ -86,10 +86,9 @@ tests/
 1. `src/dttah/<name>_codec.py` exposing `transform(text: str) -> str`. Keep every import lazy
    so registration stays cheap. Never insert or remove lines: the script tokenizer skips one
    decoded line after reading the coding cookie, and tracebacks should stay honest.
-2. Add `"<name>": "dttah.<name>_codec"` to `CODECS` in `dttah/__init__.py`.
+2. Add `"<name>": "dttah.<name>_codec"` to `CODECS` in `dttah/_codecs.py`.
 3. Tests: unit tests for `transform` in plain Python, plus one file that uses the codec itself.
 
 ## License
 
 Apache-2.0. See `LICENSE` and `NOTICE`.
-# dttah

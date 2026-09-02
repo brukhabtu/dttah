@@ -1,0 +1,43 @@
+[project]
+name = "dttah"
+version = "0.2.0"
+description = "Don't try this at home: Bruk's Python experiments."
+readme = "README.md"
+requires-python = ">=3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Bruk Habtu", email = "bruk.habtu@gmail.com" }]
+keywords = ["mojo", "jit", "kernels", "simd", "codec", "atoms", "experiments"]
+dependencies = []
+
+[project.optional-dependencies]
+# Authoring moji kernels needs the Mojo toolchain (pre-release): uv add "dttah[moji]" --prerelease=allow
+# Loading moji.bundle() output needs nothing beyond dttah.
+moji = ["mojo", "numpy"]
+
+[project.urls]
+Homepage = "https://github.com/brukhabtu/dttah"
+Repository = "https://github.com/brukhabtu/dttah"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dttah"]
+
+# The .pth registers the source codecs at interpreter startup; it must sit at the site-packages root.
+[tool.hatch.build.targets.wheel.force-include]
+"src/dttah.pth" = "dttah.pth"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py315"
+line-length = 100
+# Files written in an experiment's syntax are not Python to ruff.
+extend-exclude = ["examples", "tests/test_atoms_syntax.py"]
