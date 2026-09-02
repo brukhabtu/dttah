@@ -1,0 +1,9 @@
+{
+  "src/dttah/moji/_jit.py": {
+    "mypy": 289,
+    "ruff": 33
+  },
+  "src/dttah/moji/serializer.py": {
+    "mypy": 22
+  }
+}

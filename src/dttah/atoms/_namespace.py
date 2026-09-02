@@ -6,7 +6,12 @@ every later access is a plain, specialized attribute load.
 """
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> sentinel:
+    """Create the atom on first access and bind it as a module global.
+
+    Raises:
+        AttributeError: for dunder names, so introspection tools see a normal module.
+    """
     if name.startswith("__"):
         raise AttributeError(name)
     atom = sentinel(name, repr=f"${name}")

@@ -31,9 +31,9 @@ column and every string's (start, end) offsets pack into one 2-D int64
 `meta` array; all string columns concatenate into one bytes blob. The
 kernel signature is always ser(meta, blob, out) -> int.
 """
+
 import importlib.util
 import pathlib
-import sys
 
 import numpy as np
 
@@ -130,8 +130,8 @@ def _lit(byte_string, indent):
 class Serializer:
     def __init__(self, name, fields):
         self.name = name
-        self.fields = fields          # [(name, int|bool|str), ...]
-        rows = []                     # meta layout: row index per value
+        self.fields = fields  # [(name, int|bool|str), ...]
+        rows = []  # meta layout: row index per value
         self.meta_rows = {}
         for fname, ftype in fields:
             if ftype is str:
@@ -144,16 +144,20 @@ class Serializer:
         self._build()
 
     def _generate(self):
-        L = ["from dttah import moji", "", "", "@moji.jit",
-             f"def ser_{self.name}(meta, blob: bytes, out: bytearray)"
-             " -> int:",
-             "    n = meta.shape[1]",
-             "    out[0] = 91",
-             "    p = 1",
-             "    for r in range(n):",
-             "        if r > 0:",
-             "            out[p] = 44",
-             "            p += 1"]
+        L = [
+            "from dttah import moji",
+            "",
+            "",
+            "@moji.jit",
+            f"def ser_{self.name}(meta, blob: bytes, out: bytearray) -> int:",
+            "    n = meta.shape[1]",
+            "    out[0] = 91",
+            "    p = 1",
+            "    for r in range(n):",
+            "        if r > 0:",
+            "            out[p] = 44",
+            "            p += 1",
+        ]
         first = True
         for fname, ftype in self.fields:
             key = (b"{" if first else b",") + b'"%s":' % fname.encode()
@@ -161,28 +165,28 @@ class Serializer:
             L.append(_lit(key, 2))
             rows = self.meta_rows[fname]
             if ftype is str:
-                L.append(_ESCAPED_STR.format(
-                    start=f"meta[{rows[0]}, r]",
-                    end=f"meta[{rows[1]}, r]").rstrip())
+                L.append(
+                    _ESCAPED_STR.format(
+                        start=f"meta[{rows[0]}, r]", end=f"meta[{rows[1]}, r]"
+                    ).rstrip()
+                )
             elif ftype is bool:
-                L += [f"        if meta[{rows[0]}, r] != 0:",
-                      _lit(b"true", 3),
-                      "        else:",
-                      _lit(b"false", 3)]
+                L += [
+                    f"        if meta[{rows[0]}, r] != 0:",
+                    _lit(b"true", 3),
+                    "        else:",
+                    _lit(b"false", 3),
+                ]
             else:
                 L.append(_ITOA.format(src=f"meta[{rows[0]}, r]").rstrip())
-        L += ["        out[p] = 125",
-              "        p += 1",
-              "    out[p] = 93",
-              "    return p + 1"]
+        L += ["        out[p] = 125", "        p += 1", "    out[p] = 93", "    return p + 1"]
         return "\n".join(L) + "\n"
 
     def _build(self):
         workdir = pathlib.Path(__file__).parent
         path = workdir / f"_ser_{self.name}.py"
         path.write_text(self._generate())
-        spec = importlib.util.spec_from_file_location(f"_ser_{self.name}",
-                                                      path)
+        spec = importlib.util.spec_from_file_location(f"_ser_{self.name}", path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         self._kernel = getattr(mod, f"ser_{self.name}")
@@ -204,8 +208,7 @@ class Serializer:
                     starts, ends = offs[0] + base, offs[1] + base
                 else:
                     data = "".join(col).encode()
-                    lens = np.fromiter((len(s.encode()) for s in col),
-                                       np.int64, len(col))
+                    lens = np.fromiter((len(s.encode()) for s in col), np.int64, len(col))
                     ends = np.cumsum(lens) + base
                     starts = ends - lens
                 blob_parts.append(data)
@@ -213,7 +216,7 @@ class Serializer:
                 meta_rows[s_row], meta_rows[e_row] = starts, ends
                 n = len(starts)
             else:
-                row, = self.meta_rows[fname]
+                (row,) = self.meta_rows[fname]
                 arr = np.asarray(col, dtype=np.int64)
                 meta_rows[row] = arr
                 n = len(arr)

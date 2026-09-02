@@ -1,10 +1,11 @@
 """Unit tests for the transform itself: plain Python, no codec needed to read this file."""
+
 import copy
 import pickle
 
 import pytest
 
-from dttah.atoms_codec import transform
+from dttah.atoms._codec import transform
 
 
 @pytest.mark.parametrize(
@@ -19,17 +20,17 @@ from dttah.atoms_codec import transform
         ("x = 1\n", "x = 1\n"),
     ],
 )
-def test_transform(src, want):
+def test_transform(src: str, want: str) -> None:
     assert transform(src) == want
 
 
-def test_transform_keeps_line_count():
+def test_transform_keeps_line_count() -> None:
     src = "# coding: atoms\n\n\ndef f():\n    return $x\n"
     assert transform(src).count("\n") == src.count("\n")
 
 
-def test_identity_survives_copy_and_pickle():
-    import dttah.atoms as atoms
+def test_identity_survives_copy_and_pickle() -> None:
+    from dttah.atoms import _namespace as atoms
 
     a = atoms.ok
     assert copy.deepcopy(a) is a

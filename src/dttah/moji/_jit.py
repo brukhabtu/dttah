@@ -35,10 +35,19 @@ Documented deviations from CPython (same territory as Numba's):
     (Mojo lexical scoping); assign it before the branch instead
 """
 
-
 import ast
+import ctypes
+import hashlib
+import importlib.util
+import inspect
+import os
+import shutil
+import subprocess
+import textwrap
+import weakref
+from pathlib import Path
 
-_MISSING = object()
+_MISSING = sentinel("MISSING")
 
 _SCAN_ESCAPE_MOJO = """
 def _moji_scan_escape(p: UnsafePointer[UInt8, MutAnyOrigin],
@@ -76,20 +85,24 @@ def _moji_copy_bytes(dst: UnsafePointer[UInt8, MutAnyOrigin], dpos: Int,
         i += 1
     return n
 """
-import ctypes
-import hashlib
-import importlib.util
-import inspect
-import os
-import shutil
-import subprocess
-import textwrap
-from pathlib import Path
 
-__all__ = ["jit", "explain", "local", "scan_escape", "copy_bytes", "bundle", "load_bundle", "info", "simd_report", "verify", "fuzz",
-           "jitclass",
-           "MojiError",
-           "MojiTranspileError", "MojiCompileError"]
+__all__ = [
+    "MojiCompileError",
+    "MojiError",
+    "MojiTranspileError",
+    "bundle",
+    "copy_bytes",
+    "explain",
+    "fuzz",
+    "info",
+    "jit",
+    "jitclass",
+    "load_bundle",
+    "local",
+    "scan_escape",
+    "simd_report",
+    "verify",
+]
 
 __version__ = "0.1.0"
 # The Mojo release this moji was verified against (tests/run_all.py).
@@ -102,43 +115,80 @@ TESTED_MOJO = "Mojo 1.0.0b2"
 
 _PY_TO_MOJO = {int: "Int", float: "Float64", bool: "Bool"}
 _PY_TO_CTYPES = {int: ctypes.c_int64, float: ctypes.c_double, bool: ctypes.c_bool}
-_TYPECODE = {int: "i", float: "d", bool: "b", bytes: "s", bytearray: "m",
-             str: "u"}
-_BUFFER_TYPES = (bytes, bytearray, str)     # str: read-only UTF-8 view
+_TYPECODE = {int: "i", float: "d", bool: "b", bytes: "s", bytearray: "m", str: "u"}
+_BUFFER_TYPES = (bytes, bytearray, str)  # str: read-only UTF-8 view
 _MUTABLE_BUFFERS = (bytearray,)
 try:
     import numpy as _np
 except ImportError:
     _np = None
 # numpy dtype name -> (Mojo element type, DType name)
-_NP_DTYPES = {"float64": ("Float64", "float64"),
-              "float32": ("Float32", "float32"),
-              "int64": ("Int64", "int64"),
-              "int32": ("Int32", "int32"),
-              "int16": ("Int16", "int16"),
-              "int8": ("Int8", "int8"),
-              "uint64": ("UInt64", "uint64"),
-              "uint32": ("UInt32", "uint32"),
-              "uint16": ("UInt16", "uint16"),
-              "uint8": ("UInt8", "uint8")}
+_NP_DTYPES = {
+    "float64": ("Float64", "float64"),
+    "float32": ("Float32", "float32"),
+    "int64": ("Int64", "int64"),
+    "int32": ("Int32", "int32"),
+    "int16": ("Int16", "int16"),
+    "int8": ("Int8", "int8"),
+    "uint64": ("UInt64", "uint64"),
+    "uint32": ("UInt32", "uint32"),
+    "uint16": ("UInt16", "uint16"),
+    "uint8": ("UInt8", "uint8"),
+}
 
 
 def _is_array_key(t) -> bool:
     return isinstance(t, tuple) and t and t[0] == "nd"
-_ANN_TO_PY = {"int": int, "float": float, "bool": bool, "None": None,
-              "bytes": bytes, "bytearray": bytearray, "str": str}
+
+
+_ANN_TO_PY = {
+    "int": int,
+    "float": float,
+    "bool": bool,
+    "None": None,
+    "bytes": bytes,
+    "bytearray": bytearray,
+    "str": str,
+}
 
 _MATH_FNS = {
-    "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
-    "sinh", "cosh", "tanh", "exp", "log", "log2", "log10",
-    "floor", "ceil", "trunc", "fmod", "hypot", "cbrt", "erf",
+    "sqrt",
+    "sin",
+    "cos",
+    "tan",
+    "asin",
+    "acos",
+    "atan",
+    "atan2",
+    "sinh",
+    "cosh",
+    "tanh",
+    "exp",
+    "log",
+    "log2",
+    "log10",
+    "floor",
+    "ceil",
+    "trunc",
+    "fmod",
+    "hypot",
+    "cbrt",
+    "erf",
 }
-_MATH_CONSTS = {"pi": repr(3.141592653589793), "e": repr(2.718281828459045),
-                "tau": repr(6.283185307179586), "inf": "Float64.MAX_FINITE * 2"}
+_MATH_CONSTS = {
+    "pi": repr(3.141592653589793),
+    "e": repr(2.718281828459045),
+    "tau": repr(6.283185307179586),
+    "inf": "Float64.MAX_FINITE * 2",
+}
 _BUILTIN_CALLS = {"abs": "abs", "min": "min", "max": "max", "print": "print"}
-_EXC_TYPES = {"ValueError": ValueError, "TypeError": TypeError,
-              "IndexError": IndexError, "RuntimeError": RuntimeError,
-              "ZeroDivisionError": ZeroDivisionError}
+_EXC_TYPES = {
+    "ValueError": ValueError,
+    "TypeError": TypeError,
+    "IndexError": IndexError,
+    "RuntimeError": RuntimeError,
+    "ZeroDivisionError": ZeroDivisionError,
+}
 
 
 class MojiError(Exception):
@@ -156,9 +206,7 @@ class MojiTranspileError(MojiError):
 
 class MojiCompileError(MojiError):
     def __init__(self, mojo_src: str, stderr: str):
-        numbered = "\n".join(
-            f"{i + 1:4d} | {ln}" for i, ln in enumerate(mojo_src.splitlines())
-        )
+        numbered = "\n".join(f"{i + 1:4d} | {ln}" for i, ln in enumerate(mojo_src.splitlines()))
         super().__init__(
             "mojo build rejected the generated source.\n\n"
             f"--- generated Mojo ---\n{numbered}\n\n--- compiler output ---\n{stderr}"
@@ -169,12 +217,20 @@ class MojiCompileError(MojiError):
 # transpiler
 # --------------------------------------------------------------------------
 
-_BINOPS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Mod: "%",
-           ast.FloorDiv: "//", ast.Pow: "**", ast.BitXor: "^",
-           ast.BitAnd: "&", ast.BitOr: "|", ast.LShift: "<<",
-           ast.RShift: ">>"}
-_CMPOPS = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=",
-           ast.Eq: "==", ast.NotEq: "!="}
+_BINOPS = {
+    ast.Add: "+",
+    ast.Sub: "-",
+    ast.Mult: "*",
+    ast.Mod: "%",
+    ast.FloorDiv: "//",
+    ast.Pow: "**",
+    ast.BitXor: "^",
+    ast.BitAnd: "&",
+    ast.BitOr: "|",
+    ast.LShift: "<<",
+    ast.RShift: ">>",
+}
+_CMPOPS = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=", ast.Eq: "==", ast.NotEq: "!="}
 
 
 class _Transpiler(ast.NodeVisitor):
@@ -185,9 +241,17 @@ class _Transpiler(ast.NodeVisitor):
     that checker is the reason this transpiler can stay syntax-directed.
     """
 
-    def __init__(self, fn_def: ast.FunctionDef, arg_types, export_name: str,
-                 src_lines, registry, simd: bool = True,
-                 fastmath: bool = False, fn_globals=None):
+    def __init__(
+        self,
+        fn_def: ast.FunctionDef,
+        arg_types,
+        export_name: str,
+        src_lines,
+        registry,
+        simd: bool = True,
+        fastmath: bool = False,
+        fn_globals=None,
+    ):
         self.fn_globals = fn_globals
         self.simd = simd
         self.fastmath = fastmath
@@ -197,14 +261,14 @@ class _Transpiler(ast.NodeVisitor):
         self.arg_types = arg_types
         self.export_name = export_name
         self.src_lines = src_lines
-        self.registry = registry          # name -> _Dispatcher, for jit-to-jit calls
+        self.registry = registry  # name -> _Dispatcher, for jit-to-jit calls
         self.declared: set[str] = {a.arg for a in fn_def.args.args}
         self.buffers: set[str] = {
-            a.arg for a, t in zip(fn_def.args.args, arg_types)
-            if t in _BUFFER_TYPES}
+            a.arg for a, t in zip(fn_def.args.args, arg_types) if t in _BUFFER_TYPES
+        }
         self.mutable: set[str] = {
-            a.arg for a, t in zip(fn_def.args.args, arg_types)
-            if t in _MUTABLE_BUFFERS}
+            a.arg for a, t in zip(fn_def.args.args, arg_types) if t in _MUTABLE_BUFFERS
+        }
         self.raises = False
         self._tmp_counter = 0
         self.intrinsics: set = set()
@@ -212,7 +276,8 @@ class _Transpiler(ast.NodeVisitor):
         self.arrays: dict[str, tuple] = {
             a.arg: (_NP_DTYPES[str(t[1])][0], t[2])
             for a, t in zip(fn_def.args.args, arg_types)
-            if _is_array_key(t)}
+            if _is_array_key(t)
+        }
         self.math_imports: set[str] = set()
         self.helper_defs: list[str] = []  # transpiled callees
         self.lines: list[str] = []
@@ -229,20 +294,17 @@ class _Transpiler(ast.NodeVisitor):
                     for e_ in ast.walk(t_):
                         if isinstance(e_, ast.Name):
                             assigned.add(e_.id)
-            elif isinstance(n, ast.AugAssign) and isinstance(n.target,
-                                                             ast.Name):
+            elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
                 assigned.add(n.target.id)
         shadow = []
         rendered = []
         for a, t in zip(self.fn.args.args, self.arg_types):
             if t in _BUFFER_TYPES:
-                rendered.append(
-                    f"{a.arg}_ptr: UnsafePointer[UInt8, MutAnyOrigin]")
+                rendered.append(f"{a.arg}_ptr: UnsafePointer[UInt8, MutAnyOrigin]")
                 rendered.append(f"{a.arg}_len: Int")
             elif _is_array_key(t):
                 elem, ndim = self.arrays[a.arg]
-                rendered.append(
-                    f"{a.arg}_ptr: UnsafePointer[{elem}, MutAnyOrigin]")
+                rendered.append(f"{a.arg}_ptr: UnsafePointer[{elem}, MutAnyOrigin]")
                 rendered += [f"{a.arg}_s{d}: Int" for d in range(ndim)]
             else:
                 if a.arg in assigned:
@@ -252,10 +314,13 @@ class _Transpiler(ast.NodeVisitor):
                     rendered.append(f"{a.arg}: {_PY_TO_MOJO[t]}")
         params = ", ".join(rendered)
         body = self.fn.body
-        if (body and isinstance(body[0], ast.Expr)
-                and isinstance(body[0].value, ast.Constant)
-                and isinstance(body[0].value.value, str)):
-            body = body[1:]               # strip docstring
+        if (
+            body
+            and isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)
+        ):
+            body = body[1:]  # strip docstring
         for stmt in body:
             self.visit(stmt)
 
@@ -267,8 +332,7 @@ class _Transpiler(ast.NodeVisitor):
             ret = _PY_TO_MOJO[ret_ann]
         eff = " raises" if self.raises else ""
         abi = "" if self.raises else ' abi("C")'
-        header = (f"@export\n"
-                  f'def {self.export_name}({params}){abi}{eff} -> {ret}:')
+        header = f"@export\ndef {self.export_name}({params}){abi}{eff} -> {ret}:"
         out = []
         if self.simd_elems:
             out.append("from std.sys import simd_width_of")
@@ -298,27 +362,35 @@ class _Transpiler(ast.NodeVisitor):
         if ann is None:
             raise MojiTranspileError(
                 f"{self.fn.name}: a return annotation is required "
-                "(-> int, -> float, -> bool, -> None, or -> tuple[...])")
+                "(-> int, -> float, -> bool, -> None, or -> tuple[...])"
+            )
         if isinstance(ann, ast.Constant) and ann.value is None:
             return None
-        if (isinstance(ann, ast.Name) and ann.id in _ANN_TO_PY
-                and _ANN_TO_PY[ann.id] in _PY_TO_MOJO):
+        if isinstance(ann, ast.Name) and ann.id in _ANN_TO_PY and _ANN_TO_PY[ann.id] in _PY_TO_MOJO:
             return _ANN_TO_PY[ann.id]
-        if (isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name)
-                and ann.value.id == "tuple"):
-            elts = (ann.slice.elts if isinstance(ann.slice, ast.Tuple)
-                    else [ann.slice])
+        if (
+            isinstance(ann, ast.Subscript)
+            and isinstance(ann.value, ast.Name)
+            and ann.value.id == "tuple"
+        ):
+            elts = ann.slice.elts if isinstance(ann.slice, ast.Tuple) else [ann.slice]
             out = []
             for e in elts:
-                if not (isinstance(e, ast.Name) and e.id in _ANN_TO_PY
-                        and _ANN_TO_PY[e.id] in _PY_TO_MOJO):
+                if not (
+                    isinstance(e, ast.Name)
+                    and e.id in _ANN_TO_PY
+                    and _ANN_TO_PY[e.id] in _PY_TO_MOJO
+                ):
                     raise MojiTranspileError(
-                        f"{self.fn.name}: tuple returns support scalar "
-                        "elements (int, float, bool)", e, self.src_lines)
+                        f"{self.fn.name}: tuple returns support scalar elements (int, float, bool)",
+                        e,
+                        self.src_lines,
+                    )
                 out.append(_ANN_TO_PY[e.id])
             return tuple(out)
         raise MojiTranspileError(
-            f"{self.fn.name}: unsupported return annotation", ann, self.src_lines)
+            f"{self.fn.name}: unsupported return annotation", ann, self.src_lines
+        )
 
     # -- helpers ------------------------------------------------------------
 
@@ -333,35 +405,43 @@ class _Transpiler(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign):
         node = self._lower_reducers(node)
         v = node.value
-        if (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute)
-                and isinstance(v.func.value, ast.Name)
-                and v.func.value.id == "moji" and v.func.attr == "local"
-                and len(node.targets) == 1
-                and isinstance(node.targets[0], ast.Name)):
-            if not (len(v.args) == 2 and isinstance(v.args[0], ast.Name)
-                    and v.args[0].id in ("int", "float")
-                    and isinstance(v.args[1], ast.Constant)
-                    and isinstance(v.args[1].value, int)
-                    and v.args[1].value > 0):
-                self._unsupported(
-                    node, "moji.local(int|float, positive integer literal)")
+        if (
+            isinstance(v, ast.Call)
+            and isinstance(v.func, ast.Attribute)
+            and isinstance(v.func.value, ast.Name)
+            and v.func.value.id == "moji"
+            and v.func.attr == "local"
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            if not (
+                len(v.args) == 2
+                and isinstance(v.args[0], ast.Name)
+                and v.args[0].id in ("int", "float")
+                and isinstance(v.args[1], ast.Constant)
+                and isinstance(v.args[1].value, int)
+                and v.args[1].value > 0
+            ):
+                self._unsupported(node, "moji.local(int|float, positive integer literal)")
             name = node.targets[0].id
             elem = "Int64" if v.args[0].id == "int" else "Float64"
             size = v.args[1].value
-            self.emit(f"var {name}__buf = InlineArray[{elem}, {size}]"
-                      f"(fill=0)")
+            self.emit(f"var {name}__buf = InlineArray[{elem}, {size}](fill=0)")
             self.emit(f"var {name}_ptr = {name}__buf.unsafe_ptr()")
             self.emit(f"var {name}_s0 = {size}")
             self.arrays[name] = (elem, 1)
             self.declared.add(name)
             return
-        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Tuple) \
-                and isinstance(node.value, ast.Tuple):
+        if (
+            len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Tuple)
+            and isinstance(node.value, ast.Tuple)
+        ):
             tgt = node.targets[0]
             if len(tgt.elts) != len(node.value.elts):
                 self._unsupported(node, "unbalanced tuple assignment")
             temps = []
-            for v in node.value.elts:          # evaluate RHS first: swaps work
+            for v in node.value.elts:  # evaluate RHS first: swaps work
                 tmp = f"_tu{self._tmp_counter}"
                 self._tmp_counter += 1
                 self.emit(f"var {tmp} = {self.expr(v)}")
@@ -382,7 +462,10 @@ class _Transpiler(ast.NodeVisitor):
             self.emit(self._buffer_store(node.targets[0], self.expr(node.value)))
             return
         if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
-            self._unsupported(node, "assignment target (names, seq[i] subscripts, and tuples of those; attribute targets like self.x belong in a @moji.jitclass)")
+            self._unsupported(
+                node,
+                "assignment target (names, seq[i] subscripts, and tuples of those; attribute targets like self.x belong in a @moji.jitclass)",
+            )
         name = node.targets[0].id
         if name in self.buffers:
             self._unsupported(node, "rebinding a buffer parameter")
@@ -399,13 +482,13 @@ class _Transpiler(ast.NodeVisitor):
             idxs = [slice_node]
         if len(idxs) != ndim:
             self._unsupported(
-                slice_node, f"index arity ({len(idxs)}) for {ndim}-D array "
-                            f"'{name}' (full indexing only)")
+                slice_node,
+                f"index arity ({len(idxs)}) for {ndim}-D array '{name}' (full indexing only)",
+            )
         if ndim == 1:
             return self.expr(idxs[0])
         if ndim == 2:
-            return (f"({self.expr(idxs[0])}) * {name}_s1 "
-                    f"+ ({self.expr(idxs[1])})")
+            return f"({self.expr(idxs[0])}) * {name}_s1 + ({self.expr(idxs[1])})"
         self._unsupported(slice_node, f"{ndim}-D indexing (1-D and 2-D only)")
 
     def _buffer_store(self, target: ast.Subscript, value_src: str) -> str:
@@ -415,16 +498,21 @@ class _Transpiler(ast.NodeVisitor):
         if self._vec and (name in self.buffers or name in self.arrays):
             if name in self.buffers and name not in self.mutable:
                 self._unsupported(
-                    target, f"write to read-only '{name}' "
-                            "(bytes and str are immutable; use bytearray)")
-            idx = (self.expr(target.slice) if name in self.buffers
-                   else self._array_index(name, target.slice))
+                    target,
+                    f"write to read-only '{name}' (bytes and str are immutable; use bytearray)",
+                )
+            idx = (
+                self.expr(target.slice)
+                if name in self.buffers
+                else self._array_index(name, target.slice)
+            )
             return f"{name}_ptr.store({idx}, {value_src})"
         if name in self.buffers:
             if name not in self.mutable:
                 self._unsupported(
-                    target, f"write to read-only '{name}' "
-                            "(bytes and str are immutable; use bytearray)")
+                    target,
+                    f"write to read-only '{name}' (bytes and str are immutable; use bytearray)",
+                )
             idx = self.expr(target.slice)
             return f"{name}_ptr[{idx}] = UInt8({value_src})"
         if name in self.arrays:
@@ -436,8 +524,7 @@ class _Transpiler(ast.NodeVisitor):
     def visit_AnnAssign(self, node: ast.AnnAssign):
         if not isinstance(node.target, ast.Name):
             self._unsupported(node, "annotated assignment target")
-        if not (isinstance(node.annotation, ast.Name)
-                and node.annotation.id in _ANN_TO_PY):
+        if not (isinstance(node.annotation, ast.Name) and node.annotation.id in _ANN_TO_PY):
             self._unsupported(node.annotation, "type annotation")
         name = node.target.id
         mojo_t = _PY_TO_MOJO[_ANN_TO_PY[node.annotation.id]]
@@ -448,12 +535,13 @@ class _Transpiler(ast.NodeVisitor):
     def visit_AugAssign(self, node: ast.AugAssign):
         node = self._lower_reducers(node)
         if isinstance(node.target, ast.Subscript):
-            load = self.expr(ast.Subscript(
-                value=node.target.value, slice=node.target.slice,
-                ctx=ast.Load()))
-            op = _BINOPS.get(type(node.op)) or self._unsupported(node, "operator (kernels support + - * / // % ** << >> & | ^)")
-            self.emit(self._buffer_store(
-                node.target, f"{load} {op} ({self.expr(node.value)})"))
+            load = self.expr(
+                ast.Subscript(value=node.target.value, slice=node.target.slice, ctx=ast.Load())
+            )
+            op = _BINOPS.get(type(node.op)) or self._unsupported(
+                node, "operator (kernels support + - * / // % ** << >> & | ^)"
+            )
+            self.emit(self._buffer_store(node.target, f"{load} {op} ({self.expr(node.value)})"))
             return
         if not isinstance(node.target, ast.Name):
             self._unsupported(node, "augmented assignment target")
@@ -461,7 +549,9 @@ class _Transpiler(ast.NodeVisitor):
             t = node.target.id
             self.emit(f"{t} = {self._div(ast.Name(id=t, ctx=ast.Load()), node.value)}")
             return
-        op = _BINOPS.get(type(node.op)) or self._unsupported(node, "operator (kernels support + - * / // % ** << >> & | ^)")
+        op = _BINOPS.get(type(node.op)) or self._unsupported(
+            node, "operator (kernels support + - * / // % ** << >> & | ^)"
+        )
         tgt = node.target.id
         if self._vec and tgt in self._vec[2]:
             tgt = f"{tgt}__v"
@@ -469,8 +559,11 @@ class _Transpiler(ast.NodeVisitor):
 
     def _collect_assigned(self, stmts, out):
         for s in stmts:
-            if isinstance(s, ast.Assign) and len(s.targets) == 1 \
-                    and isinstance(s.targets[0], ast.Name):
+            if (
+                isinstance(s, ast.Assign)
+                and len(s.targets) == 1
+                and isinstance(s.targets[0], ast.Name)
+            ):
                 name = s.targets[0].id
                 if name not in out:
                     out[name] = s.value
@@ -483,7 +576,6 @@ class _Transpiler(ast.NodeVisitor):
     def _free_names(self, node):
         return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
 
-
     _REDUCERS = {"sum", "min", "max", "any", "all"}
 
     def _expr_is_floaty(self, e, float_vars=()):
@@ -492,17 +584,15 @@ class _Transpiler(ast.NodeVisitor):
                 return True
             if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div):
                 return True
-            if isinstance(n, ast.Attribute):        # math.*
+            if isinstance(n, ast.Attribute):  # math.*
                 return True
             if isinstance(n, ast.Name):
                 if n.id in float_vars:
                     return True
-                t = dict(zip((a.arg for a in self.fn.args.args),
-                             self.arg_types)).get(n.id)
+                t = dict(zip((a.arg for a in self.fn.args.args), self.arg_types)).get(n.id)
                 if t is float:
                     return True
-                if n.id in self.arrays \
-                        and self.arrays[n.id][0].startswith("Float"):
+                if n.id in self.arrays and self.arrays[n.id][0].startswith("Float"):
                     return True
         return False
 
@@ -514,33 +604,40 @@ class _Transpiler(ast.NodeVisitor):
         class R(ast.NodeTransformer):
             def visit_Call(self, node):
                 self.generic_visit(node)
-                if not (isinstance(node.func, ast.Name)
-                        and node.func.id in outer._REDUCERS
-                        and len(node.args) == 1 and not node.keywords
-                        and isinstance(node.args[0],
-                                       (ast.GeneratorExp, ast.ListComp))):
+                if not (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id in outer._REDUCERS
+                    and len(node.args) == 1
+                    and not node.keywords
+                    and isinstance(node.args[0], (ast.GeneratorExp, ast.ListComp))
+                ):
                     return node
                 comp = node.args[0]
-                if len(comp.generators) != 1 \
-                        or comp.generators[0].is_async:
-                    outer._unsupported(node, "nested/async comprehension (one for-clause; nest explicit loops instead)")
+                if len(comp.generators) != 1 or comp.generators[0].is_async:
+                    outer._unsupported(
+                        node,
+                        "nested/async comprehension (one for-clause; nest explicit loops instead)",
+                    )
                 g = comp.generators[0]
                 if len(g.ifs) > 1:
                     outer._unsupported(node, "multiple comprehension filters")
                 tmp = f"_rc{outer._tmp_counter}"
                 outer._tmp_counter += 1
                 outer._emit_reduce(node.func.id, comp.elt, g, tmp, node)
-                return ast.copy_location(ast.Name(id=tmp, ctx=ast.Load()),
-                                         node)
+                return ast.copy_location(ast.Name(id=tmp, ctx=ast.Load()), node)
+
         new = R().visit(stmt)
         ast.fix_missing_locations(new)
         return new
 
     def _emit_reduce(self, kind, elt, gen, tmp, ctx):
         float_vars = set()
-        if (isinstance(gen.iter, ast.Name) and isinstance(gen.target, ast.Name)
-                and gen.iter.id in self.arrays
-                and self.arrays[gen.iter.id][0].startswith("Float")):
+        if (
+            isinstance(gen.iter, ast.Name)
+            and isinstance(gen.target, ast.Name)
+            and gen.iter.id in self.arrays
+            and self.arrays[gen.iter.id][0].startswith("Float")
+        ):
             float_vars.add(gen.target.id)
         loop_body_stmts = []
         self.declared.add(tmp)
@@ -549,48 +646,63 @@ class _Transpiler(ast.NodeVisitor):
             self.emit(f"var {tmp} = {zero}")
         elif kind in ("any", "all"):
             self.emit(f"var {tmp} = {'False' if kind == 'any' else 'True'}")
-        else:                                       # min / max: typed later
+        else:  # min / max: typed later
             self.declared.add(f"{tmp}_set")
             self.emit(f"var {tmp}_set = False")
             zero = "0.0" if self._expr_is_floaty(elt, float_vars) else "0"
             self.emit(f"var {tmp} = {zero}")
             self.raises = True
         if kind == "sum":
-            upd = ast.AugAssign(target=ast.Name(id=tmp, ctx=ast.Store()),
-                                op=ast.Add(), value=elt)
+            upd = ast.AugAssign(target=ast.Name(id=tmp, ctx=ast.Store()), op=ast.Add(), value=elt)
             loop_body_stmts = [upd]
         elif kind in ("min", "max"):
             cmp_op = ast.Lt() if kind == "min" else ast.Gt()
-            cond = ast.BoolOp(op=ast.Or(), values=[
-                ast.UnaryOp(op=ast.Not(),
-                            operand=ast.Name(id=f"{tmp}_set", ctx=ast.Load())),
-                ast.Compare(left=elt, ops=[cmp_op],
-                            comparators=[ast.Name(id=tmp, ctx=ast.Load())])])
-            loop_body_stmts = [ast.If(test=cond, body=[
-                ast.Assign(targets=[ast.Name(id=tmp, ctx=ast.Store())],
-                           value=elt),
-                ast.Assign(targets=[ast.Name(id=f"{tmp}_set",
-                                             ctx=ast.Store())],
-                           value=ast.Constant(value=True))], orelse=[])]
-        else:                                       # any / all
-            test = elt if kind == "any" else ast.UnaryOp(op=ast.Not(),
-                                                         operand=elt)
-            loop_body_stmts = [ast.If(test=test, body=[
-                ast.Assign(targets=[ast.Name(id=tmp, ctx=ast.Store())],
-                           value=ast.Constant(value=(kind == "any"))),
-                ast.Break()], orelse=[])]
+            cond = ast.BoolOp(
+                op=ast.Or(),
+                values=[
+                    ast.UnaryOp(op=ast.Not(), operand=ast.Name(id=f"{tmp}_set", ctx=ast.Load())),
+                    ast.Compare(
+                        left=elt, ops=[cmp_op], comparators=[ast.Name(id=tmp, ctx=ast.Load())]
+                    ),
+                ],
+            )
+            loop_body_stmts = [
+                ast.If(
+                    test=cond,
+                    body=[
+                        ast.Assign(targets=[ast.Name(id=tmp, ctx=ast.Store())], value=elt),
+                        ast.Assign(
+                            targets=[ast.Name(id=f"{tmp}_set", ctx=ast.Store())],
+                            value=ast.Constant(value=True),
+                        ),
+                    ],
+                    orelse=[],
+                )
+            ]
+        else:  # any / all
+            test = elt if kind == "any" else ast.UnaryOp(op=ast.Not(), operand=elt)
+            loop_body_stmts = [
+                ast.If(
+                    test=test,
+                    body=[
+                        ast.Assign(
+                            targets=[ast.Name(id=tmp, ctx=ast.Store())],
+                            value=ast.Constant(value=(kind == "any")),
+                        ),
+                        ast.Break(),
+                    ],
+                    orelse=[],
+                )
+            ]
         if gen.ifs:
-            loop_body_stmts = [ast.If(test=gen.ifs[0],
-                                      body=loop_body_stmts, orelse=[])]
-        loop = ast.For(target=gen.target, iter=gen.iter,
-                       body=loop_body_stmts, orelse=[])
+            loop_body_stmts = [ast.If(test=gen.ifs[0], body=loop_body_stmts, orelse=[])]
+        loop = ast.For(target=gen.target, iter=gen.iter, body=loop_body_stmts, orelse=[])
         ast.copy_location(loop, ctx)
         ast.fix_missing_locations(loop)
         self.visit_For(loop)
         if kind in ("min", "max"):
             self.emit(f"if not {tmp}_set:")
-            self.emit(f'    raise Error("ValueError: {kind}() '
-                      f'arg is an empty sequence")')
+            self.emit(f'    raise Error("ValueError: {kind}() arg is an empty sequence")')
 
     def _hoist_branch_locals(self, node):
         """Mojo scopes `var` to its block; Python scopes assignments to the
@@ -609,14 +721,12 @@ class _Transpiler(ast.NodeVisitor):
             if name in self.declared:
                 continue
             if not self._free_names(rhs) <= self.declared:
-                continue          # RHS not evaluable here; scoping error will
-                                  # surface from Mojo with our source map
+                continue  # RHS not evaluable here; scoping error will
+                # surface from Mojo with our source map
             self.emit(f"var {name} = {self.expr(rhs)}")
             self.declared.add(name)
 
-
-    _VEC_REDUCE = {ast.Add: ("0", "reduce_add", "+"),
-                   ast.Mult: ("1", "reduce_mul", "*")}
+    _VEC_REDUCE = {ast.Add: ("0", "reduce_add", "+"), ast.Mult: ("1", "reduce_mul", "*")}
 
     def _stream_elem(self, name):
         if name in self.buffers:
@@ -632,8 +742,7 @@ class _Transpiler(ast.NodeVisitor):
             return False
         ivar = node.target.id
         seq = set(self.buffers) | set(self.arrays)
-        floats = {n for n in self.arrays
-                  if self.arrays[n][0].startswith("Float")}
+        floats = {n for n in self.arrays if self.arrays[n][0].startswith("Float")}
         v = _analyze_loop(node, ivar, seq, floats)
         if not (v.legal and v.profitable):
             return False
@@ -654,16 +763,20 @@ class _Transpiler(ast.NodeVisitor):
                     if isinstance(nm, ast.Name) and nm.id == ivar:
                         marked.add(id(nm))
         for nm in ast.walk(node):
-            if isinstance(nm, ast.Name) and nm.id == ivar \
-                    and id(nm) not in marked and nm is not node.target:
+            if (
+                isinstance(nm, ast.Name)
+                and nm.id == ivar
+                and id(nm) not in marked
+                and nm is not node.target
+            ):
                 return False
         if len(elems) != 1:
-            return False                    # mixed element widths: defer
+            return False  # mixed element widths: defer
         elem = elems.pop()
         if elem != "Float64" and any(
-                isinstance(x, ast.BinOp) and isinstance(x.op, ast.Div)
-                for x in ast.walk(node)):
-            return False                    # true-division cast games: defer
+            isinstance(x, ast.BinOp) and isinstance(x.op, ast.Div) for x in ast.walk(node)
+        ):
+            return False  # true-division cast games: defer
 
         self.simd_elems.add(elem)
         W = f"_W_{elem}"
@@ -671,8 +784,7 @@ class _Transpiler(ast.NodeVisitor):
         self.emit(f"var {n_tmp} = {self.expr(node.iter.args[0])}")
         for name, op in v.reductions:
             ident, _, _ = self._VEC_REDUCE[op]
-            self.emit(f"var {name}__v = SIMD[DType.{elem.lower()}, {W}]"
-                      f"({ident})")
+            self.emit(f"var {name}__v = SIMD[DType.{elem.lower()}, {W}]({ident})")
         self.emit(f"var {ivar} = 0")
         self.declared.add(ivar)
         self.emit(f"while {ivar} + {W} <= {n_tmp}:")
@@ -689,40 +801,65 @@ class _Transpiler(ast.NodeVisitor):
         return True
 
     def visit_For(self, node: ast.For):
-        if (isinstance(node.iter, ast.Name)
-                and (node.iter.id in self.buffers
-                     or node.iter.id in self.arrays)
-                and isinstance(node.target, ast.Name)):
+        if (
+            isinstance(node.iter, ast.Name)
+            and (node.iter.id in self.buffers or node.iter.id in self.arrays)
+            and isinstance(node.target, ast.Name)
+        ):
             seq, var = node.iter.id, node.target.id
             idx = f"_vi{self._tmp_counter}"
             self._tmp_counter += 1
             it = ast.copy_location(ast.Name(id=idx, ctx=ast.Load()), node)
-            load = ast.copy_location(ast.Subscript(
-                value=ast.Name(id=seq, ctx=ast.Load()), slice=it,
-                ctx=ast.Load()), node)
-            first = ast.copy_location(ast.Assign(
-                targets=[ast.Name(id=var, ctx=ast.Store())],
-                value=load), node)
-            rng = ast.copy_location(ast.Call(
-                func=ast.Name(id="range", ctx=ast.Load()),
-                args=[ast.Call(func=ast.Name(id="len", ctx=ast.Load()),
-                               args=[ast.Name(id=seq, ctx=ast.Load())],
-                               keywords=[])], keywords=[]), node)
-            lowered = ast.copy_location(ast.For(
-                target=ast.Name(id=idx, ctx=ast.Store()), iter=rng,
-                body=[first] + node.body, orelse=[]), node)
+            load = ast.copy_location(
+                ast.Subscript(value=ast.Name(id=seq, ctx=ast.Load()), slice=it, ctx=ast.Load()),
+                node,
+            )
+            first = ast.copy_location(
+                ast.Assign(targets=[ast.Name(id=var, ctx=ast.Store())], value=load), node
+            )
+            rng = ast.copy_location(
+                ast.Call(
+                    func=ast.Name(id="range", ctx=ast.Load()),
+                    args=[
+                        ast.Call(
+                            func=ast.Name(id="len", ctx=ast.Load()),
+                            args=[ast.Name(id=seq, ctx=ast.Load())],
+                            keywords=[],
+                        )
+                    ],
+                    keywords=[],
+                ),
+                node,
+            )
+            lowered = ast.copy_location(
+                ast.For(
+                    target=ast.Name(id=idx, ctx=ast.Store()),
+                    iter=rng,
+                    body=[first] + node.body,
+                    orelse=[],
+                ),
+                node,
+            )
             ast.fix_missing_locations(lowered)
             self.visit_For(lowered)
             return
         if node.orelse:
             self._unsupported(node, "for-else (restructure with a found-flag variable)")
-        if not (isinstance(node.iter, ast.Call)
-                and isinstance(node.iter.func, ast.Name)
-                and node.iter.func.id == "range"
-                and 1 <= len(node.iter.args) <= 3):
-            self._unsupported(node.iter, "iterable (kernels iterate range(...) or a bytes/bytearray/array parameter by value; dicts, sets, generators, and zip/enumerate are Python objects and cannot cross the boundary - index with range(len(seq)) instead)")
+        if not (
+            isinstance(node.iter, ast.Call)
+            and isinstance(node.iter.func, ast.Name)
+            and node.iter.func.id == "range"
+            and 1 <= len(node.iter.args) <= 3
+        ):
+            self._unsupported(
+                node.iter,
+                "iterable (kernels iterate range(...) or a bytes/bytearray/array parameter by value; dicts, sets, generators, and zip/enumerate are Python objects and cannot cross the boundary - index with range(len(seq)) instead)",
+            )
         if not isinstance(node.target, ast.Name):
-            self._unsupported(node.target, "loop target (a single name; for unpacking like enumerate/zip, index with range(len(seq)) and subscript)")
+            self._unsupported(
+                node.target,
+                "loop target (a single name; for unpacking like enumerate/zip, index with range(len(seq)) and subscript)",
+            )
         if self._try_emit_simd(node):
             return
         args = ", ".join(self.expr(a) for a in node.iter.args)
@@ -758,11 +895,10 @@ class _Transpiler(ast.NodeVisitor):
             return
         ret = self._return_type()
         if isinstance(ret, tuple):
-            if not (isinstance(node.value, ast.Tuple)
-                    and len(node.value.elts) == len(ret)):
+            if not (isinstance(node.value, ast.Tuple) and len(node.value.elts) == len(ret)):
                 self._unsupported(
-                    node, f"return (a literal {len(ret)}-tuple is required "
-                          "to match the annotation)")
+                    node, f"return (a literal {len(ret)}-tuple is required to match the annotation)"
+                )
             mojo_t = "Tuple[" + ", ".join(_PY_TO_MOJO[t] for t in ret) + "]"
             elems = []
             for e, t in zip(node.value.elts, ret):
@@ -772,9 +908,11 @@ class _Transpiler(ast.NodeVisitor):
         self.emit(f"return {self.expr(node.value)}")
 
     def visit_Expr(self, node: ast.Expr):
-        self.emit("_ = " + self.expr(node.value)
-                  if not self._is_print(node.value) else self.expr(node.value))
-
+        self.emit(
+            "_ = " + self.expr(node.value)
+            if not self._is_print(node.value)
+            else self.expr(node.value)
+        )
 
     def visit_Match(self, node: ast.Match):
         subj = f"_ms{self._tmp_counter}"
@@ -785,40 +923,44 @@ class _Transpiler(ast.NodeVisitor):
         saw_default = False
 
         def value_cond(pat):
-            if isinstance(pat, ast.MatchValue) \
-                    and isinstance(pat.value, ast.Constant) \
-                    and isinstance(pat.value.value, int):
+            if (
+                isinstance(pat, ast.MatchValue)
+                and isinstance(pat.value, ast.Constant)
+                and isinstance(pat.value.value, int)
+            ):
                 return f"{subj} == {pat.value.value}"
-            if isinstance(pat, ast.MatchSingleton) \
-                    and isinstance(pat.value, bool):
+            if isinstance(pat, ast.MatchSingleton) and isinstance(pat.value, bool):
                 return f"{subj} == {'True' if pat.value else 'False'}"
             if isinstance(pat, ast.MatchOr):
                 return " or ".join(f"({value_cond(p)})" for p in pat.patterns)
             self._unsupported(
-                pat, "match pattern (literal ints, True/False, |-patterns, "
-                     "captures with guards, and _ are supported)")
+                pat,
+                "match pattern (literal ints, True/False, |-patterns, "
+                "captures with guards, and _ are supported)",
+            )
 
         for case in node.cases:
             pat, guard = case.pattern, case.guard
             capture = None
             if isinstance(pat, ast.MatchAs) and pat.pattern is None:
-                capture = pat.name              # None for bare _
+                capture = pat.name  # None for bare _
                 cond = None
             else:
                 cond = value_cond(pat)
             if guard is not None:
                 g = guard
-                if capture:                     # guard sees the capture name
+                if capture:  # guard sees the capture name
+
                     class Sub(ast.NodeTransformer):
                         def visit_Name(self, n):
                             if n.id == capture:
-                                return ast.copy_location(
-                                    ast.Name(id=subj, ctx=ast.Load()), n)
+                                return ast.copy_location(ast.Name(id=subj, ctx=ast.Load()), n)
                             return n
+
                     g = ast.fix_missing_locations(Sub().visit(g))
                 gcond = self.expr(g)
                 cond = gcond if cond is None else f"({cond}) and ({gcond})"
-            if cond is None:                    # unconditional: else
+            if cond is None:  # unconditional: else
                 self.emit("else:" if not first else "if True:")
                 saw_default = True
             else:
@@ -836,23 +978,38 @@ class _Transpiler(ast.NodeVisitor):
 
     def visit_Raise(self, node: ast.Raise):
         e = node.exc
-        if not (isinstance(e, ast.Call) and isinstance(e.func, ast.Name)
-                and e.func.id in _EXC_TYPES and len(e.args) == 1
-                and isinstance(e.args[0], ast.Constant)
-                and isinstance(e.args[0].value, str) and not e.keywords):
+        if not (
+            isinstance(e, ast.Call)
+            and isinstance(e.func, ast.Name)
+            and e.func.id in _EXC_TYPES
+            and len(e.args) == 1
+            and isinstance(e.args[0], ast.Constant)
+            and isinstance(e.args[0].value, str)
+            and not e.keywords
+        ):
             self._unsupported(
-                node, "raise (supported: raise ValueError/TypeError/IndexError/"
-                      "RuntimeError/ZeroDivisionError(\"literal message\"))")
+                node,
+                "raise (supported: raise ValueError/TypeError/IndexError/"
+                'RuntimeError/ZeroDivisionError("literal message"))',
+            )
         self.raises = True
         msg = e.args[0].value.replace('"', '\\"')
         self.emit(f'raise Error("{e.func.id}: {msg}")')
 
-    def visit_Break(self, node):    self.emit("break")
-    def visit_Continue(self, node): self.emit("continue")
-    def visit_Pass(self, node):     self.emit("pass")
+    def visit_Break(self, node):
+        self.emit("break")
+
+    def visit_Continue(self, node):
+        self.emit("continue")
+
+    def visit_Pass(self, node):
+        self.emit("pass")
 
     def generic_visit(self, node):
-        self._unsupported(node, f"statement ({type(node).__name__}) - kernels compile assignments, if/while/for/match, raise, and return; try/with/import and class or nested-def statements stay in the Python around the call")
+        self._unsupported(
+            node,
+            f"statement ({type(node).__name__}) - kernels compile assignments, if/while/for/match, raise, and return; try/with/import and class or nested-def statements stay in the Python around the call",
+        )
 
     def _block(self, stmts):
         self.indent += 1
@@ -862,15 +1019,17 @@ class _Transpiler(ast.NodeVisitor):
 
     @staticmethod
     def _is_print(e):
-        return (isinstance(e, ast.Call) and isinstance(e.func, ast.Name)
-                and e.func.id == "print")
+        return isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id == "print"
 
     # -- expressions ---------------------------------------------------------
 
     def expr(self, node: ast.AST) -> str:
         m = getattr(self, f"_e_{type(node).__name__}", None)
         if m is None:
-            self._unsupported(node, f"expression ({type(node).__name__}) - dict/list/set literals, f-strings, and lambdas allocate Python objects, which kernels cannot do; use scalars, moji.local scratch, and byte writes into a bytearray")
+            self._unsupported(
+                node,
+                f"expression ({type(node).__name__}) - dict/list/set literals, f-strings, and lambdas allocate Python objects, which kernels cannot do; use scalars, moji.local scratch, and byte writes into a bytearray",
+            )
         return m(node)
 
     def _e_Constant(self, node):
@@ -879,27 +1038,31 @@ class _Transpiler(ast.NodeVisitor):
             return "True" if v else "False"
         if isinstance(v, (int, float)):
             return repr(v)
-        self._unsupported(node, f"constant ({type(v).__name__}) - kernels hold int/float/bool values; string literals would be Python objects, so compare bytes numerically (e.g. buf[i] == 34) or take a str/bytes parameter")
+        self._unsupported(
+            node,
+            f"constant ({type(v).__name__}) - kernels hold int/float/bool values; string literals would be Python objects, so compare bytes numerically (e.g. buf[i] == 34) or take a str/bytes parameter",
+        )
 
     def _e_ListComp(self, node):
         self._unsupported(
-            node, "list comprehension (kernels cannot build Python lists; "
-                  "wrap it in sum()/min()/max()/any()/all(), or write into "
-                  "a preallocated array)")
+            node,
+            "list comprehension (kernels cannot build Python lists; "
+            "wrap it in sum()/min()/max()/any()/all(), or write into "
+            "a preallocated array)",
+        )
 
     def _e_GeneratorExp(self, node):
         self._unsupported(
-            node, "bare generator expression (supported only inside "
-                  "sum()/min()/max()/any()/all())")
+            node, "bare generator expression (supported only inside sum()/min()/max()/any()/all())"
+        )
 
     def _e_Name(self, node):
         if node.id in self.buffers or node.id in self.arrays:
             self._unsupported(
-                node, f"bare use of '{node.id}' "
-                      "(only indexing, len(), and .shape are supported)")
+                node, f"bare use of '{node.id}' (only indexing, len(), and .shape are supported)"
+            )
         if node.id not in self.declared:
-            g = self.fn_globals.get(node.id, _MISSING) \
-                if self.fn_globals is not None else _MISSING
+            g = self.fn_globals.get(node.id, _MISSING) if self.fn_globals is not None else _MISSING
             if type(g) is bool:
                 return "True" if g else "False"
             if type(g) is int and -(2**62) < g < 2**62:
@@ -907,18 +1070,21 @@ class _Transpiler(ast.NodeVisitor):
             if type(g) is float:
                 return repr(g)
             self._unsupported(
-                node, f"name '{node.id}' (only int/float/bool module "
-                      "globals are inlined as constants)")
+                node,
+                f"name '{node.id}' (only int/float/bool module globals are inlined as constants)",
+            )
         return node.id
 
     def _e_Subscript(self, node):
         # arr.shape[k] with a constant k -> the shape parameter
-        if (isinstance(node.value, ast.Attribute)
-                and isinstance(node.value.value, ast.Name)
-                and node.value.value.id in self.arrays
-                and node.value.attr == "shape"
-                and isinstance(node.slice, ast.Constant)
-                and isinstance(node.slice.value, int)):
+        if (
+            isinstance(node.value, ast.Attribute)
+            and isinstance(node.value.value, ast.Name)
+            and node.value.value.id in self.arrays
+            and node.value.attr == "shape"
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, int)
+        ):
             name, k = node.value.value.id, node.slice.value
             if not 0 <= k < self.arrays[name][1]:
                 self._unsupported(node, f"shape index {k} for '{name}'")
@@ -928,8 +1094,11 @@ class _Transpiler(ast.NodeVisitor):
         name = node.value.id
         if self._vec and (name in self.buffers or name in self.arrays):
             W = self._vec[0]
-            idx = (self.expr(node.slice) if name in self.buffers
-                   else self._array_index(name, node.slice))
+            idx = (
+                self.expr(node.slice)
+                if name in self.buffers
+                else self._array_index(name, node.slice)
+            )
             return f"{name}_ptr.load[width={W}]({idx})"
         if name in self.buffers:
             return f"Int({name}_ptr[{self.expr(node.slice)}])"
@@ -947,7 +1116,9 @@ class _Transpiler(ast.NodeVisitor):
     def _e_BinOp(self, node):
         if isinstance(node.op, ast.Div):
             return self._div(node.left, node.right)
-        op = _BINOPS.get(type(node.op)) or self._unsupported(node, "operator (kernels support + - * / // % ** << >> & | ^)")
+        op = _BINOPS.get(type(node.op)) or self._unsupported(
+            node, "operator (kernels support + - * / // % ** << >> & | ^)"
+        )
         return f"({self.expr(node.left)} {op} {self.expr(node.right)})"
 
     def _div(self, left, right):
@@ -972,56 +1143,75 @@ class _Transpiler(ast.NodeVisitor):
         # a < b < c  ->  (a < b) and (b < c)
         parts, left = [], node.left
         for op, right in zip(node.ops, node.comparators):
-            sym = _CMPOPS.get(type(op)) or self._unsupported(node, "comparison (is/in need object identity or membership; kernels compare with == != < <= > >= or an explicit scan loop)")
+            sym = _CMPOPS.get(type(op)) or self._unsupported(
+                node,
+                "comparison (is/in need object identity or membership; kernels compare with == != < <= > >= or an explicit scan loop)",
+            )
             parts.append(f"({self.expr(left)} {sym} {self.expr(right)})")
             left = right
         return "(" + " and ".join(parts) + ")" if len(parts) > 1 else parts[0]
 
     def _e_IfExp(self, node):
-        return (f"({self.expr(node.body)} if {self.expr(node.test)}"
-                f" else {self.expr(node.orelse)})")
+        return f"({self.expr(node.body)} if {self.expr(node.test)} else {self.expr(node.orelse)})"
 
     def _e_Call(self, node):
         if node.keywords:
-            self._unsupported(node, "keyword arguments in calls (native calls have a fixed positional ABI; pass arguments positionally)")
+            self._unsupported(
+                node,
+                "keyword arguments in calls (native calls have a fixed positional ABI; pass arguments positionally)",
+            )
         f = node.func
-        if (isinstance(f, ast.Name) and f.id == "len" and len(node.args) == 1
-                and isinstance(node.args[0], ast.Name)):
+        if (
+            isinstance(f, ast.Name)
+            and f.id == "len"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Name)
+        ):
             n = node.args[0].id
             if n in self.buffers:
                 return f"{n}_len"
             if n in self.arrays:
                 return f"{n}_s0"
-        if (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
-                and f.value.id == "moji"
-                and f.attr in ("scan_escape", "copy_bytes")):
+        if (
+            isinstance(f, ast.Attribute)
+            and isinstance(f.value, ast.Name)
+            and f.value.id == "moji"
+            and f.attr in ("scan_escape", "copy_bytes")
+        ):
+
             def bufptr(arg, what):
-                if not (isinstance(arg, ast.Name)
-                        and (arg.id in self.buffers or
-                             (arg.id in self.arrays
-                              and self.arrays[arg.id][0] == "UInt8"))):
+                if not (
+                    isinstance(arg, ast.Name)
+                    and (
+                        arg.id in self.buffers
+                        or (arg.id in self.arrays and self.arrays[arg.id][0] == "UInt8")
+                    )
+                ):
                     self._unsupported(node, f"{what} must be a byte buffer")
                 return f"{arg.id}_ptr"
+
             self.simd_elems.add("UInt8")
             if f.attr == "scan_escape":
                 if len(node.args) != 3:
                     self._unsupported(node, "moji.scan_escape(buf, start, end)")
                 self.intrinsics.add("scan_escape")
-                return (f"_moji_scan_escape({bufptr(node.args[0], 'buf')}, "
-                        f"{self.expr(node.args[1])}, "
-                        f"{self.expr(node.args[2])})")
-            if len(node.args) != 5:
-                self._unsupported(
-                    node, "moji.copy_bytes(dst, dpos, src, spos, n)")
-            self.intrinsics.add("copy_bytes")
-            return (f"_moji_copy_bytes({bufptr(node.args[0], 'dst')}, "
+                return (
+                    f"_moji_scan_escape({bufptr(node.args[0], 'buf')}, "
                     f"{self.expr(node.args[1])}, "
-                    f"{bufptr(node.args[2], 'src')}, "
-                    f"{self.expr(node.args[3])}, "
-                    f"{self.expr(node.args[4])})")
+                    f"{self.expr(node.args[2])})"
+                )
+            if len(node.args) != 5:
+                self._unsupported(node, "moji.copy_bytes(dst, dpos, src, spos, n)")
+            self.intrinsics.add("copy_bytes")
+            return (
+                f"_moji_copy_bytes({bufptr(node.args[0], 'dst')}, "
+                f"{self.expr(node.args[1])}, "
+                f"{bufptr(node.args[2], 'src')}, "
+                f"{self.expr(node.args[3])}, "
+                f"{self.expr(node.args[4])})"
+            )
         args = ", ".join(self.expr(a) for a in node.args)
-        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) \
-                and f.value.id == "math":
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "math":
             if f.attr in _MATH_FNS:
                 self.math_imports.add(f.attr)
                 return f"{f.attr}({args})"
@@ -1033,8 +1223,8 @@ class _Transpiler(ast.NodeVisitor):
                 return f"Float64({args})"
             if f.id == "int":
                 return f"Int({args})"
-            if f.id in self.registry:                 # jit-to-jit call
-                if f.id == self.fn.name:      # self-recursion
+            if f.id in self.registry:  # jit-to-jit call
+                if f.id == self.fn.name:  # self-recursion
                     return f"{self.export_name}({args})"
                 helper = self.registry[f.id]
                 helper_src, helper_name = helper._as_helper(len(node.args))
@@ -1042,13 +1232,18 @@ class _Transpiler(ast.NodeVisitor):
                     self.helper_defs.append(helper_src)
                 return f"{helper_name}({args})"
         self._unsupported(
-            node, "call target (kernels can only call math.* and other "
-                  "@moji.jit functions, which inline into the same "
-                  "compiled module; decorate the callee with @moji.jit)")
+            node,
+            "call target (kernels can only call math.* and other "
+            "@moji.jit functions, which inline into the same "
+            "compiled module; decorate the callee with @moji.jit)",
+        )
 
     def _e_Attribute(self, node):
-        if isinstance(node.value, ast.Name) and node.value.id == "math" \
-                and node.attr in _MATH_CONSTS:
+        if (
+            isinstance(node.value, ast.Name)
+            and node.value.id == "math"
+            and node.attr in _MATH_CONSTS
+        ):
             return _MATH_CONSTS[node.attr]
         self._unsupported(node, "attribute access")
 
@@ -1077,8 +1272,6 @@ def _bytearray_addr(v: bytearray) -> int:
     return _addressof(_c_char.from_buffer(v))
 
 
-import weakref
-
 _ARR_ADDR_CACHE: dict = {}
 
 
@@ -1102,8 +1295,7 @@ def _arr_addr(a) -> int:
 
 _pyapi = ctypes.pythonapi
 _pyapi.PyUnicode_AsUTF8AndSize.restype = ctypes.c_void_p
-_pyapi.PyUnicode_AsUTF8AndSize.argtypes = [
-    ctypes.py_object, ctypes.POINTER(ctypes.c_ssize_t)]
+_pyapi.PyUnicode_AsUTF8AndSize.argtypes = [ctypes.py_object, ctypes.POINTER(ctypes.c_ssize_t)]
 
 
 def _str_view(v: str):
@@ -1130,24 +1322,33 @@ def _mojo_version_string() -> str:
     if _mojo_version is None:
         if not _MOJO_BIN:
             raise MojiError("mojo compiler not found: install mojo or set MOJI_MOJO")
-        out = subprocess.run([_MOJO_BIN, "--version"],
-                             capture_output=True, text=True)
+        out = subprocess.run([_MOJO_BIN, "--version"], capture_output=True, text=True)
         _mojo_version = out.stdout.strip()
         if not _mojo_version.startswith(TESTED_MOJO):
             import warnings
+
             warnings.warn(
                 f"moji {__version__} was verified against {TESTED_MOJO!r} "
                 f"but found {_mojo_version!r}. Run tests/run_all.py before "
-                "trusting generated code.", stacklevel=3)
+                "trusting generated code.",
+                stacklevel=3,
+            )
     return _mojo_version
 
 
 _PY_CONVERT = {int: "Int(py={0})", float: "Float64(py={0})", bool: "Bool(py={0})"}
 
 
-def _render_ext_module(kernel_src: str, mod_name: str, py_name: str,
-                       kernel_name: str, types, ret, nogil: bool,
-                       kernel_raises: bool = False) -> str:
+def _render_ext_module(
+    kernel_src: str,
+    mod_name: str,
+    py_name: str,
+    kernel_name: str,
+    types,
+    ret,
+    nogil: bool,
+    kernel_raises: bool = False,
+) -> str:
     """Wrap a typed kernel in a PythonModuleBuilder extension module.
 
     The wrapper receives PythonObjects, converts scalars natively, and turns
@@ -1164,31 +1365,27 @@ def _render_ext_module(kernel_src: str, mod_name: str, py_name: str,
     for i, t in enumerate(types):
         if t in _BUFFER_TYPES:
             params += [f"a{i}", f"a{i}n"]
-            conv.append(
-                f"    var p{i} = a{i}.unsafe_get_as_pointer[DType.uint8]()")
+            conv.append(f"    var p{i} = a{i}.unsafe_get_as_pointer[DType.uint8]()")
             call_args += [f"p{i}", f"Int(py=a{i}n)"]
         elif _is_array_key(t):
             _, dt = _NP_DTYPES[str(t[1])]
             ndim = t[2]
             params.append(f"a{i}")
-            conv.append(
-                f"    var p{i} = a{i}.unsafe_get_as_pointer[DType.{dt}]()")
+            conv.append(f"    var p{i} = a{i}.unsafe_get_as_pointer[DType.{dt}]()")
             call_args.append(f"p{i}")
             for d in range(ndim):
                 params.append(f"a{i}s{d}")
                 call_args.append(f"Int(py=a{i}s{d})")
         else:
             params.append(f"a{i}")
-            conv.append(
-                f"    var v{i} = " + _PY_CONVERT[t].format(f"a{i}"))
+            conv.append(f"    var v{i} = " + _PY_CONVERT[t].format(f"a{i}"))
             call_args.append(f"v{i}")
     sig = ", ".join(f"{p}: PythonObject" for p in params)
     body_call = f"{kernel_name}({', '.join(call_args)})"
 
     if isinstance(ret, tuple):
         n = len(ret)
-        box = ("Python.tuple("
-               + ", ".join(f"PythonObject(_r[{i}])" for i in range(n)) + ")")
+        box = "Python.tuple(" + ", ".join(f"PythonObject(_r[{i}])" for i in range(n)) + ")"
     elif ret is None:
         box = "Python.none()"
     else:
@@ -1205,13 +1402,15 @@ def _render_ext_module(kernel_src: str, mod_name: str, py_name: str,
             f"        return {box}",
             "    except e:",
             '        external_call["PyEval_RestoreThread", NoneType](_ts)',
-            "        raise e^"]
+            "        raise e^",
+        ]
     elif nogil:
         lines += [
             '    var _ts = external_call["PyEval_SaveThread", Int]()',
             f"    {assign}",
             '    external_call["PyEval_RestoreThread", NoneType](_ts)',
-            f"    return {box}"]
+            f"    return {box}",
+        ]
     else:
         lines += [f"    {assign}", f"    return {box}"]
     body = "\n".join(lines)
@@ -1232,12 +1431,14 @@ def _render_ext_module(kernel_src: str, mod_name: str, py_name: str,
         "        return m.finalize()\n"
         "    except e:\n"
         '        print("moji module init failed:", e)\n'
-        "        abort()\n")
+        "        abort()\n"
+    )
 
 
 def _load_extension(mod_name: str, so_path: Path):
     import importlib.machinery
     import importlib.util
+
     loader = importlib.machinery.ExtensionFileLoader(mod_name, str(so_path))
     spec = importlib.util.spec_from_loader(mod_name, loader)
     mod = importlib.util.module_from_spec(spec)
@@ -1249,16 +1450,26 @@ def _compile_shared_lib(mojo_src: str, key: str) -> Path:
     _CACHE_DIR.mkdir(parents=True, exist_ok=True)
     so_path = _CACHE_DIR / f"{key}.so"
     if so_path.exists():
-        return so_path                                # cross-process cache hit
+        return so_path  # cross-process cache hit
     src_path = _CACHE_DIR / f"{key}.mojo"
     src_path.write_text(mojo_src)
     proc = subprocess.run(
-        [_MOJO_BIN, "build", "--emit", "shared-lib",
-         str(src_path), "-o", str(so_path), "-Xlinker", "-lm"],
-        capture_output=True, text=True)
+        [
+            _MOJO_BIN,
+            "build",
+            "--emit",
+            "shared-lib",
+            str(src_path),
+            "-o",
+            str(so_path),
+            "-Xlinker",
+            "-lm",
+        ],
+        capture_output=True,
+        text=True,
+    )
     if proc.returncode != 0:
-        stderr = "\n".join(l for l in proc.stderr.splitlines()
-                           if "Crashpad" not in l)
+        stderr = "\n".join(l for l in proc.stderr.splitlines() if "Crashpad" not in l)
         raise MojiCompileError(mojo_src, stderr)
     return so_path
 
@@ -1267,9 +1478,16 @@ def _compile_shared_lib(mojo_src: str, key: str) -> Path:
 # dispatcher
 # --------------------------------------------------------------------------
 
+
 class _Dispatcher:
-    def __init__(self, pyfunc, nogil: bool = True, eager: bool = False,
-                 simd: bool = True, fastmath: bool = False):
+    def __init__(
+        self,
+        pyfunc,
+        nogil: bool = True,
+        eager: bool = False,
+        simd: bool = True,
+        fastmath: bool = False,
+    ):
         self.nogil = nogil
         self.simd = simd
         self.fastmath = fastmath
@@ -1283,11 +1501,11 @@ class _Dispatcher:
             raise MojiError(
                 f"{pyfunc.__name__}: source is unavailable (defined in a REPL "
                 "or stdin?). moji transpiles source, so the function must "
-                "live in a file.") from e
+                "live in a file."
+            ) from e
         self._src_lines = src.splitlines()
-        self._fn_def = next(
-            n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef))
-        self._specializations: dict[tuple, tuple] = {}   # types -> (cfunc, src)
+        self._fn_def = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef))
+        self._specializations: dict[tuple, tuple] = {}  # types -> (cfunc, src)
         _REGISTRY[pyfunc.__name__] = self
         self._eager_entry = None
         if eager:
@@ -1296,28 +1514,32 @@ class _Dispatcher:
     def _annotated_types(self) -> tuple:
         types = []
         for a in self._fn_def.args.args:
-            if not (isinstance(a.annotation, ast.Name)
-                    and a.annotation.id in _ANN_TO_PY
-                    and _ANN_TO_PY[a.annotation.id] is not None):
+            if not (
+                isinstance(a.annotation, ast.Name)
+                and a.annotation.id in _ANN_TO_PY
+                and _ANN_TO_PY[a.annotation.id] is not None
+            ):
                 raise MojiError(
                     f"{self.__name__}: eager compilation needs every parameter "
                     "annotated (int, float, bool, bytes, bytearray, str; "
-                    "numpy arrays have no annotation form yet, use lazy)")
+                    "numpy arrays have no annotation form yet, use lazy)"
+                )
             types.append(_ANN_TO_PY[a.annotation.id])
         return tuple(types)
 
     # -- public -------------------------------------------------------------
 
     def __call__(self, *args, **kwargs):
-        if kwargs:                                    # slow path: normalise
-            args = tuple(
-                self._sig.bind(*args, **kwargs).arguments.values())
+        if kwargs:  # slow path: normalise
+            args = tuple(self._sig.bind(*args, **kwargs).arguments.values())
         types = tuple(
-            ("nd", v.dtype, v.ndim)          # dtype object: hashable, ~50ns
-            if _np is not None and isinstance(v, _np.ndarray) else type(v)
-            for v in args)
+            ("nd", v.dtype, v.ndim)  # dtype object: hashable, ~50ns
+            if _np is not None and isinstance(v, _np.ndarray)
+            else type(v)
+            for v in args
+        )
         entry = self._specializations.get(types) or self._compile(types)
-        return entry[4](*args)                        # specialised expander
+        return entry[4](*args)  # specialised expander
 
     @property
     def signatures(self):
@@ -1327,10 +1549,11 @@ class _Dispatcher:
         """Generated Mojo for a signature (compiles it if needed)."""
         types = types or (self.signatures and self.signatures[-1])
         if not types:
-            raise MojiError("no specializations yet; call the function first "
-                            "or pass argument types, e.g. mojo_source(int)")
-        return (self._specializations.get(tuple(types))
-                or self._compile(tuple(types)))[1]
+            raise MojiError(
+                "no specializations yet; call the function first "
+                "or pass argument types, e.g. mojo_source(int)"
+            )
+        return (self._specializations.get(tuple(types)) or self._compile(tuple(types)))[1]
 
     # -- internals ----------------------------------------------------------
 
@@ -1340,43 +1563,61 @@ class _Dispatcher:
                 if str(t[1]) not in _NP_DTYPES:
                     raise MojiError(
                         f"{self.__name__}: unsupported array dtype {t[1]} "
-                        f"(supported: {', '.join(sorted(_NP_DTYPES))})")
+                        f"(supported: {', '.join(sorted(_NP_DTYPES))})"
+                    )
                 if t[2] not in (1, 2):
                     raise MojiError(
-                        f"{self.__name__}: {t[2]}-D arrays not supported "
-                        "(1-D and 2-D only)")
+                        f"{self.__name__}: {t[2]}-D arrays not supported (1-D and 2-D only)"
+                    )
             elif t not in _PY_TO_MOJO and t not in _BUFFER_TYPES:
                 name = getattr(t, "__name__", repr(t))
                 raise MojiError(
                     f"{self.__name__}: unsupported argument type {name} "
-                    "(int, float, bool, bytes, bytearray, numpy arrays)")
-        codes = "".join(
-            f"A{str(t[1])}x{t[2]}" if _is_array_key(t) else _TYPECODE[t]
-            for t in types)
-        arity = sum((1 + t[2]) if _is_array_key(t)
-                    else 2 if t in _BUFFER_TYPES else 1 for t in types)
+                    "(int, float, bool, bytes, bytearray, numpy arrays)"
+                )
+        codes = "".join(f"A{t[1]!s}x{t[2]}" if _is_array_key(t) else _TYPECODE[t] for t in types)
+        arity = sum(
+            (1 + t[2]) if _is_array_key(t) else 2 if t in _BUFFER_TYPES else 1 for t in types
+        )
         if arity > 8:
             raise MojiError(
                 f"{self.__name__}: this signature needs {arity} extension "
                 "parameters; PythonModuleBuilder supports at most 8. Pack "
-                "related 1-D arrays into one 2-D array, or group scalars.")
+                "related 1-D arrays into one 2-D array, or group scalars."
+            )
         export_name = f"{self.__name__}__{codes or 'v'}"
-        tr = _Transpiler(self._fn_def, types, export_name,
-                         self._src_lines, _REGISTRY,
-                         simd=self.simd, fastmath=self.fastmath,
-                         fn_globals=getattr(self.pyfunc, '__globals__',
-                                            None))
+        tr = _Transpiler(
+            self._fn_def,
+            types,
+            export_name,
+            self._src_lines,
+            _REGISTRY,
+            simd=self.simd,
+            fastmath=self.fastmath,
+            fn_globals=getattr(self.pyfunc, "__globals__", None),
+        )
         kernel_src = tr.build()
         ret = tr._return_type()
 
         pre_key = hashlib.sha256(
-            (kernel_src + _mojo_version_string()
-             + f"nogil={self.nogil},simd={self.simd},"
-             + f"fastmath={self.fastmath}").encode()).hexdigest()[:12]
+            (
+                kernel_src
+                + _mojo_version_string()
+                + f"nogil={self.nogil},simd={self.simd},"
+                + f"fastmath={self.fastmath}"
+            ).encode()
+        ).hexdigest()[:12]
         mod_name = f"moji_{export_name}_{pre_key}"
         mojo_src = _render_ext_module(
-            kernel_src, mod_name, self.__name__, export_name, types, ret,
-            self.nogil, kernel_raises=tr.raises)
+            kernel_src,
+            mod_name,
+            self.__name__,
+            export_name,
+            types,
+            ret,
+            self.nogil,
+            kernel_raises=tr.raises,
+        )
 
         so_path = _compile_shared_lib(mojo_src, mod_name)
         mod = _load_extension(mod_name, so_path)
@@ -1385,12 +1626,13 @@ class _Dispatcher:
         expander = _make_expander(cfunc, types, tr.raises, self.__name__)
         buffer_kinds = tuple(
             ({bytes: 0, bytearray: 1, str: 2}[t])
-            if (not _is_array_key(t) and t in _BUFFER_TYPES) else None
-            for t in types)
+            if (not _is_array_key(t) and t in _BUFFER_TYPES)
+            else None
+            for t in types
+        )
         has_buffers = any(k is not None for k in buffer_kinds)
 
-        entry = (cfunc, mojo_src, has_buffers, buffer_kinds, expander,
-                 tr.raises)
+        entry = (cfunc, mojo_src, has_buffers, buffer_kinds, expander, tr.raises)
         self._specializations[types] = entry
         return entry
 
@@ -1399,14 +1641,13 @@ class _Dispatcher:
         jitted function can call it. Parameter types come from annotations."""
         anns = []
         for a in self._fn_def.args.args:
-            if not (isinstance(a.annotation, ast.Name)
-                    and a.annotation.id in _ANN_TO_PY):
+            if not (isinstance(a.annotation, ast.Name) and a.annotation.id in _ANN_TO_PY):
                 raise MojiError(
                     f"{self.__name__}: jit-to-jit callees need parameter "
-                    "annotations (int/float/bool)")
+                    "annotations (int/float/bool)"
+                )
             anns.append(_ANN_TO_PY[a.annotation.id])
-        tr = _Transpiler(self._fn_def, tuple(anns), self.__name__,
-                         self._src_lines, _REGISTRY)
+        tr = _Transpiler(self._fn_def, tuple(anns), self.__name__, self._src_lines, _REGISTRY)
         src = tr.build()
         # drop the @export / abi("C") wrapper: it's an internal callee
         src = src.replace("@export\n", "").replace(' abi("C")', "")
@@ -1420,17 +1661,15 @@ _EAGER_DISPATCH: dict = {}
 
 
 def _make(f, nogil, eager, simd=True, fastmath=False):
-    disp = _Dispatcher(f, nogil=nogil, eager=eager, simd=simd,
-                       fastmath=fastmath)
+    disp = _Dispatcher(f, nogil=nogil, eager=eager, simd=simd, fastmath=fastmath)
     if not eager:
         return disp
     # One known signature: hand back the native call path itself.
     types, entry = next(iter(disp._specializations.items()))
     entry = entry[:5]
-    plain = all(not _is_array_key(t) and t not in _BUFFER_TYPES
-                for t in types)
+    plain = all(not _is_array_key(t) and t not in _BUFFER_TYPES for t in types)
     fast = entry[0] if plain else entry[4]
-    if not plain:                       # expander is a plain Python function
+    if not plain:  # expander is a plain Python function
         fast.__name__ = f.__name__
         fast.__qualname__ = f.__qualname__
         fast.__doc__ = f.__doc__
@@ -1452,7 +1691,7 @@ def scan_escape(buf, start: int, end: int) -> int:
 
 def copy_bytes(dst, dpos: int, src, spos: int, n: int) -> int:
     """dst[dpos:dpos+n] = src[spos:spos+n]; compiles to SIMD block copy."""
-    dst[dpos:dpos + n] = src[spos:spos + n]
+    dst[dpos : dpos + n] = src[spos : spos + n]
     return n
 
 
@@ -1474,16 +1713,16 @@ def info(fn_or_name):
     disp = _EAGER_DISPATCH.get(fn_or_name)
     if disp is not None:
         return disp
-    name = fn_or_name if isinstance(fn_or_name, str) \
-        else getattr(fn_or_name, "__name__", None)
+    name = fn_or_name if isinstance(fn_or_name, str) else getattr(fn_or_name, "__name__", None)
     d = _REGISTRY.get(name)
     if d is None:
         raise MojiError(f"no jitted function named {name!r}")
     return d
 
 
-def jit(fn=None, *, nogil: bool = True, eager: bool = False,
-        simd: bool = True, fastmath: bool = False):
+def jit(
+    fn=None, *, nogil: bool = True, eager: bool = False, simd: bool = True, fastmath: bool = False
+):
     """Numba-style decorator: compile this function with Mojo.
 
     Default is lazy: each new argument-type signature compiles on first
@@ -1508,8 +1747,7 @@ def jit(fn=None, *, nogil: bool = True, eager: bool = False,
 # SIMD candidacy analysis (legality + profitability, no codegen yet)
 # --------------------------------------------------------------------------
 
-_REDUCTION_OPS = {ast.Add: "+", ast.Mult: "*", ast.BitXor: "^",
-                  ast.BitAnd: "&", ast.BitOr: "|"}
+_REDUCTION_OPS = {ast.Add: "+", ast.Mult: "*", ast.BitXor: "^", ast.BitAnd: "&", ast.BitOr: "|"}
 _SIMD_CHEAP_MATH = {"sqrt", "floor", "ceil", "trunc", "fabs"}
 _SIMD_SCALARIZING_MATH = _MATH_FNS - _SIMD_CHEAP_MATH
 
@@ -1544,9 +1782,12 @@ class _LoopVerdict:
             tag = "NOT vectorizable"
         detail = "; ".join(self.reasons) or (
             f"{self.streams} unit-stride stream(s)"
-            + (f", reduction over "
-               f"{', '.join(n for n, _ in self.reductions)}"
-               if self.reductions else ""))
+            + (
+                f", reduction over {', '.join(n for n, _ in self.reductions)}"
+                if self.reductions
+                else ""
+            )
+        )
         return f"  loop at line {self.lineno} ({self.header}): {tag} [{detail}]"
 
 
@@ -1558,9 +1799,9 @@ def _index_kind(idx, ivar):
         if not idx.elts:
             return "complex"
         head_free = all(
-            ivar not in {n.id for n in ast.walk(e)
-                         if isinstance(n, ast.Name)}
-            for e in idx.elts[:-1])
+            ivar not in {n.id for n in ast.walk(e) if isinstance(n, ast.Name)}
+            for e in idx.elts[:-1]
+        )
         last = _index_kind(idx.elts[-1], ivar)
         if head_free:
             return last
@@ -1571,105 +1812,108 @@ def _index_kind(idx, ivar):
     if isinstance(idx, ast.Name) and idx.id == ivar:
         return "unit"
     if isinstance(idx, ast.BinOp) and type(idx.op) in (ast.Add, ast.Sub):
+
         def free_of_ivar(e):
-            return ivar not in {n.id for n in ast.walk(e)
-                                if isinstance(n, ast.Name)}
+            return ivar not in {n.id for n in ast.walk(e) if isinstance(n, ast.Name)}
+
         left_is_ivar = isinstance(idx.left, ast.Name) and idx.left.id == ivar
-        right_is_ivar = (isinstance(idx.right, ast.Name)
-                         and idx.right.id == ivar)
+        right_is_ivar = isinstance(idx.right, ast.Name) and idx.right.id == ivar
         if left_is_ivar and free_of_ivar(idx.right):
             return "unit"
-        if right_is_ivar and type(idx.op) is ast.Add \
-                and free_of_ivar(idx.left):
-            return "unit"           # invariant + i: unit stride in i
+        if right_is_ivar and type(idx.op) is ast.Add and free_of_ivar(idx.left):
+            return "unit"  # invariant + i: unit stride in i
     return "complex"
 
 
 def _analyze_loop(loop, ivar, seq_names, float_names):
     v = _LoopVerdict(loop.lineno, f"for {ivar} in range(...)")
     written_this_iter = set()
-    body_assigned = {s.targets[0].id for s in loop.body
-                     if isinstance(s, ast.Assign) and len(s.targets) == 1
-                     and isinstance(s.targets[0], ast.Name)}
-    body_assigned |= {s.target.id for s in loop.body
-                      if isinstance(s, ast.AugAssign)
-                      and isinstance(s.target, ast.Name)}
+    body_assigned = {
+        s.targets[0].id
+        for s in loop.body
+        if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name)
+    }
+    body_assigned |= {
+        s.target.id
+        for s in loop.body
+        if isinstance(s, ast.AugAssign) and isinstance(s.target, ast.Name)
+    }
 
     def scan_expr(e, v):
         for node in ast.walk(e):
-            if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)                     and node.value.id in seq_names:
+            if (
+                isinstance(node, ast.Subscript)
+                and isinstance(node.value, ast.Name)
+                and node.value.id in seq_names
+            ):
                 kind = _index_kind(node.slice, ivar)
                 if kind == "complex":
-                    v.reject(f"gather/complex index into "
-                             f"'{node.value.id}' (line {node.lineno})")
+                    v.reject(f"gather/complex index into '{node.value.id}' (line {node.lineno})")
                 elif kind == "unit":
                     v.streams += 1
             elif isinstance(node, ast.Call):
                 f = node.func
                 if isinstance(f, ast.Attribute) and f.attr in _SIMD_SCALARIZING_MATH:
-                    v.demote(f"math.{f.attr} scalarizes per lane "
-                             f"(measured slower than scalar)")
-            elif (isinstance(node, ast.Name) and node.id in body_assigned
-                  and node.id not in written_this_iter
-                  and node.id != ivar):
-                return node.id      # read of a loop-carried scalar
+                    v.demote(f"math.{f.attr} scalarizes per lane (measured slower than scalar)")
+            elif (
+                isinstance(node, ast.Name)
+                and node.id in body_assigned
+                and node.id not in written_this_iter
+                and node.id != ivar
+            ):
+                return node.id  # read of a loop-carried scalar
         return None
 
     for stmt in loop.body:
         if isinstance(stmt, (ast.If, ast.While, ast.For)):
-            v.reject(f"control flow in body (line {stmt.lineno}; "
-                     "masked select / inner loops are v2)")
+            v.reject(
+                f"control flow in body (line {stmt.lineno}; masked select / inner loops are v2)"
+            )
             continue
         if isinstance(stmt, (ast.Break, ast.Continue, ast.Return)):
             v.reject(f"early exit (line {stmt.lineno}; search loops are v2)")
             continue
         if isinstance(stmt, ast.Raise) or (
-                isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)):
+            isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+        ):
             v.reject(f"side effect in body (line {stmt.lineno})")
             continue
         if isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
             name = stmt.target.id
-            names_in_rhs = {n.id for n in ast.walk(stmt.value)
-                            if isinstance(n, ast.Name)}
+            names_in_rhs = {n.id for n in ast.walk(stmt.value) if isinstance(n, ast.Name)}
             if type(stmt.op) in _REDUCTION_OPS and name not in names_in_rhs:
                 carried = scan_expr(stmt.value, v)
                 if carried:
-                    v.reject(f"loop-carried scalar '{carried}' "
-                             f"(line {stmt.lineno})")
+                    v.reject(f"loop-carried scalar '{carried}' (line {stmt.lineno})")
                 v.reductions.append((name, type(stmt.op)))
-                if name in float_names or True:   # dtype unknown: assume float
+                if name in float_names or True:  # dtype unknown: assume float
                     if type(stmt.op) in (ast.Add, ast.Mult):
                         v.needs_fastmath = True
                 written_this_iter.add(name)
                 continue
-            v.reject(f"unrecognized recurrence on '{name}' "
-                     f"(line {stmt.lineno})")
+            v.reject(f"unrecognized recurrence on '{name}' (line {stmt.lineno})")
             continue
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
             t = stmt.targets[0]
             if isinstance(t, ast.Name):
-                names_in_rhs = {n.id for n in ast.walk(stmt.value)
-                                if isinstance(n, ast.Name)}
+                names_in_rhs = {n.id for n in ast.walk(stmt.value) if isinstance(n, ast.Name)}
                 if t.id in names_in_rhs:
                     v.reject(f"recurrence on '{t.id}' (line {stmt.lineno})")
                     continue
                 carried = scan_expr(stmt.value, v)
                 if carried:
-                    v.reject(f"loop-carried scalar '{carried}' "
-                             f"(line {stmt.lineno})")
+                    v.reject(f"loop-carried scalar '{carried}' (line {stmt.lineno})")
                 written_this_iter.add(t.id)
                 continue
             if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
                 kind = _index_kind(t.slice, ivar)
                 if kind != "unit":
-                    v.reject(f"store to non-unit index of '{t.value.id}' "
-                             f"(line {stmt.lineno})")
+                    v.reject(f"store to non-unit index of '{t.value.id}' (line {stmt.lineno})")
                 else:
                     v.streams += 1
                 carried = scan_expr(stmt.value, v)
                 if carried:
-                    v.reject(f"loop-carried scalar '{carried}' "
-                             f"(line {stmt.lineno})")
+                    v.reject(f"loop-carried scalar '{carried}' (line {stmt.lineno})")
                 continue
         v.reject(f"unsupported statement (line {stmt.lineno})")
     if v.legal and v.streams == 0 and not v.reductions:
@@ -1704,14 +1948,16 @@ def simd_report(fn_or_name, *types) -> str:
                 idx = "_vi_report"
                 load = ast.Subscript(
                     value=ast.Name(id=node.iter.id, ctx=ast.Load()),
-                    slice=ast.Name(id=idx, ctx=ast.Load()), ctx=ast.Load())
-                first = ast.Assign(
-                    targets=[ast.Name(id=ivar, ctx=ast.Store())], value=load)
+                    slice=ast.Name(id=idx, ctx=ast.Load()),
+                    ctx=ast.Load(),
+                )
+                first = ast.Assign(targets=[ast.Name(id=ivar, ctx=ast.Store())], value=load)
                 loop = ast.For(
                     target=ast.Name(id=idx, ctx=ast.Store()),
-                    iter=ast.Call(func=ast.Name(id="range", ctx=ast.Load()),
-                                  args=[], keywords=[]),
-                    body=[first] + node.body, orelse=[])
+                    iter=ast.Call(func=ast.Name(id="range", ctx=ast.Load()), args=[], keywords=[]),
+                    body=[first] + node.body,
+                    orelse=[],
+                )
                 ast.copy_location(loop, node)
                 ast.fix_missing_locations(loop)
                 ivar = idx
@@ -1720,8 +1966,10 @@ def simd_report(fn_or_name, *types) -> str:
             lines.append(v.line())
         elif isinstance(node, ast.While):
             found = True
-            lines.append(f"  loop at line {node.lineno} (while): not analyzed"
-                         " [only for-range loops are candidates]")
+            lines.append(
+                f"  loop at line {node.lineno} (while): not analyzed"
+                " [only for-range loops are candidates]"
+            )
     if not found:
         lines.append("  no loops")
     return "\n".join(lines)
@@ -1731,26 +1979,29 @@ def simd_report(fn_or_name, *types) -> str:
 # Differential testing: does the jitted function do what the Python does?
 # --------------------------------------------------------------------------
 
+
 def _clone_arg(v):
     if isinstance(v, bytearray):
         return bytearray(v)
     if _np is not None and isinstance(v, _np.ndarray):
         return v.copy()
-    return v                      # immutables share safely
+    return v  # immutables share safely
 
 
 def _ulp_close(a, b, ulps):
     import math as _m
+
     if a == b:
         return True
     if _m.isnan(a) or _m.isnan(b):
         return _m.isnan(a) and _m.isnan(b)
     try:
         import struct
+
         pa = struct.unpack("<q", struct.pack("<d", a))[0]
         pb = struct.unpack("<q", struct.pack("<d", b))[0]
         return abs(pa - pb) <= ulps
-    except (OverflowError, struct.error):
+    except OverflowError, struct.error:
         return False
 
 
@@ -1758,12 +2009,11 @@ def _values_agree(py, jt, ulps=4):
     if isinstance(py, float) or isinstance(jt, float):
         return _ulp_close(float(py), float(jt), ulps)
     if isinstance(py, tuple) and isinstance(jt, tuple):
-        return len(py) == len(jt) and all(
-            _values_agree(a, b, ulps) for a, b in zip(py, jt))
+        return len(py) == len(jt) and all(_values_agree(a, b, ulps) for a, b in zip(py, jt))
     return py == jt
 
 
-def verify(fn, *args, ulps=4):
+def verify(fn: object, *args: object, ulps: int = 4) -> tuple[bool, str]:
     """Run the original Python and the jitted version on cloned inputs;
     compare returns, raised exceptions, and mutations of buffer/array
     arguments. Floats compare to 4 ulps (strict codegen may FMA-contract);
@@ -1775,34 +2025,42 @@ def verify(fn, *args, ulps=4):
     py_exc = jt_exc = py_ret = jt_ret = None
     try:
         py_ret = d.pyfunc(*py_args)
-    except Exception as e:                       # noqa: BLE001
+    except Exception as e:
         py_exc = type(e)
     try:
         jt_ret = d(*jt_args) if isinstance(fn, _Dispatcher) else fn(*jt_args)
-    except Exception as e:                       # noqa: BLE001
+    except Exception as e:
         jt_exc = type(e)
     if py_exc or jt_exc:
         if py_exc is jt_exc:
             return True, f"both raised {py_exc.__name__}"
         if py_exc is IndexError and jt_exc is None:
-            return False, ("bounds-contract divergence: Python bounds-checks,"
-                           " kernels do not (caller must guarantee index"
-                           " validity; boundscheck=True is roadmap)")
-        return False, (f"python raised {py_exc and py_exc.__name__}, "
-                       f"jit raised {jt_exc and jt_exc.__name__}")
+            return False, (
+                "bounds-contract divergence: Python bounds-checks,"
+                " kernels do not (caller must guarantee index"
+                " validity; boundscheck=True is roadmap)"
+            )
+        return False, (
+            f"python raised {py_exc and py_exc.__name__}, jit raised {jt_exc and jt_exc.__name__}"
+        )
     if not _values_agree(py_ret, jt_ret, ulps):
         note = ""
-        if isinstance(py_ret, float) and isinstance(jt_ret, float) \
-                and _ulp_close(py_ret, jt_ret, 4096):
+        if (
+            isinstance(py_ret, float)
+            and isinstance(jt_ret, float)
+            and _ulp_close(py_ret, jt_ret, 4096)
+        ):
             note = " [small float ulp-drift: FMA-contraction class]"
-        return False, f"returns differ: python {py_ret!r} vs jit {jt_ret!r}" \
-                      + note
+        return False, f"returns differ: python {py_ret!r} vs jit {jt_ret!r}" + note
     for k, (pa, ja) in enumerate(zip(py_args, jt_args)):
         if isinstance(pa, bytearray) and pa != ja:
             return False, f"arg {k} (bytearray) mutated differently"
         if _np is not None and isinstance(pa, _np.ndarray):
-            same = (_np.array_equal(pa, ja) if pa.dtype.kind != "f"
-                    else bool(_np.allclose(pa, ja, rtol=1e-12, atol=0)))
+            same = (
+                _np.array_equal(pa, ja)
+                if pa.dtype.kind != "f"
+                else bool(_np.allclose(pa, ja, rtol=1e-12, atol=0))
+            )
             if not same:
                 return False, f"arg {k} (ndarray) mutated differently"
     return True, "ok"
@@ -1811,26 +2069,27 @@ def verify(fn, *args, ulps=4):
 def _gen_value(t, rng):
     if _is_array_key(t):
         dt, nd = str(t[1]), t[2]
-        shape = ((int(rng.integers(0, 48)),) if nd == 1
-                 else (int(rng.integers(1, 8)), int(rng.integers(1, 8))))
+        shape = (
+            (int(rng.integers(0, 48)),)
+            if nd == 1
+            else (int(rng.integers(1, 8)), int(rng.integers(1, 8)))
+        )
         if dt.startswith("float"):
             return (rng.standard_normal(shape) * 10).astype(dt)
         info_ = _np.iinfo(dt)
-        lo = max(info_.min, -10**6)
+        lo = max(info_.min, -(10**6))
         hi = min(info_.max, 10**6)
         return rng.integers(lo, hi, shape).astype(dt)
     if t is int:
-        return int(rng.integers(-10**9, 10**9))
+        return int(rng.integers(-(10**9), 10**9))
     if t is float:
         return float(rng.standard_normal() * rng.choice([1.0, 1e3, 1e-3]))
     if t is bool:
         return bool(rng.integers(0, 2))
     if t is bytes:
-        return bytes(rng.integers(0, 256, int(rng.integers(0, 48)),
-                                  dtype=_np.uint8))
+        return bytes(rng.integers(0, 256, int(rng.integers(0, 48)), dtype=_np.uint8))
     if t is bytearray:
-        return bytearray(rng.integers(0, 256, int(rng.integers(1, 48)),
-                                      dtype=_np.uint8))
+        return bytearray(rng.integers(0, 256, int(rng.integers(1, 48)), dtype=_np.uint8))
     if t is str:
         n = int(rng.integers(0, 24))
         return "".join(chr(int(c)) for c in rng.integers(32, 127, n))
@@ -1870,6 +2129,7 @@ def fuzz(fn, trials=200, seed=0, ulps=4):
 # jitclass: typed fields in unboxed slot arrays, methods compiled as kernels
 # --------------------------------------------------------------------------
 
+
 class _SelfRewriter(ast.NodeTransformer):
     """self.field -> _fi[k] / _ff[k]; drop `self` from the signature."""
 
@@ -1878,7 +2138,7 @@ class _SelfRewriter(ast.NodeTransformer):
         self.float_slots = float_slots
 
     def visit_FunctionDef(self, node):
-        node.args.args = node.args.args[1:]          # drop self
+        node.args.args = node.args.args[1:]  # drop self
         node.args.args.insert(0, ast.arg(arg="_ff"))
         node.args.args.insert(0, ast.arg(arg="_fi"))
         node.decorator_list = []
@@ -1892,12 +2152,15 @@ class _SelfRewriter(ast.NodeTransformer):
             elif node.attr in self.float_slots:
                 arr, k = "_ff", self.float_slots[node.attr]
             else:
-                raise MojiError(
-                    f"jitclass: 'self.{node.attr}' is not a declared field")
+                raise MojiError(f"jitclass: 'self.{node.attr}' is not a declared field")
             return ast.copy_location(
-                ast.Subscript(value=ast.Name(id=arr, ctx=ast.Load()),
-                              slice=ast.Constant(value=k), ctx=node.ctx),
-                node)
+                ast.Subscript(
+                    value=ast.Name(id=arr, ctx=ast.Load()),
+                    slice=ast.Constant(value=k),
+                    ctx=node.ctx,
+                ),
+                node,
+            )
         return self.generic_visit(node)
 
 
@@ -1929,8 +2192,7 @@ def jitclass(cls):
         elif t is float or t == "float":
             float_slots[name] = len(float_slots)
         else:
-            raise MojiError(
-                f"jitclass: field {name!r} must be int or float (v1)")
+            raise MojiError(f"jitclass: field {name!r} must be int or float (v1)")
     if not ann:
         raise MojiError("jitclass: no annotated fields")
 
@@ -1952,8 +2214,7 @@ def jitclass(cls):
         kernel_names.append((mname, tree.body[0].name))
     mod_path = gen_dir / f"_jc_{cls.__name__}.py"
     mod_path.write_text("\n".join(lines))
-    spec = importlib.util.spec_from_file_location(
-        f"_jc_{cls.__name__}", mod_path)
+    spec = importlib.util.spec_from_file_location(f"_jc_{cls.__name__}", mod_path)
     gen_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gen_mod)
 
@@ -1997,7 +2258,9 @@ def jitclass(cls):
         def bind(kern):
             def method(self, *args):
                 return kern(self._fi, self._ff, *args)
+
             return method
+
         setattr(Wrapped, mname, bind(kern))
     Wrapped.__qualname__ = cls.__qualname__
     return Wrapped
@@ -2008,8 +2271,10 @@ def _make_expander(cfunc, types, raises: bool, fname: str):
     Used by the dispatcher and by load_bundle (which has no toolchain)."""
     buffer_kinds = tuple(
         ({bytes: 0, bytearray: 1, str: 2}[t])
-        if (not _is_array_key(t) and t in _BUFFER_TYPES) else None
-        for t in types)
+        if (not _is_array_key(t) and t in _BUFFER_TYPES)
+        else None
+        for t in types
+    )
     names = [f"a{i}" for i in range(len(types))]
     parts, guards = [], []
     for name, kind, t in zip(names, buffer_kinds, types):
@@ -2017,7 +2282,8 @@ def _make_expander(cfunc, types, raises: bool, fname: str):
             guards.append(
                 f"    if not {name}.flags.c_contiguous:\n"
                 f"        raise _ME('{fname}: array argument "
-                f"must be C-contiguous (use np.ascontiguousarray)')")
+                f"must be C-contiguous (use np.ascontiguousarray)')"
+            )
             shape = ", ".join(f"{name}.shape[{d}]" for d in range(t[2]))
             parts.append(f"_aa({name}), {shape}")
         elif kind is None:
@@ -2031,18 +2297,21 @@ def _make_expander(cfunc, types, raises: bool, fname: str):
             parts.append(f"_ma({name}), len({name})")
     call = f"_cf({', '.join(parts)})"
     if raises:
-        ret_lines = (f"    try:\n"
-                     f"        return {call}\n"
-                     f"    except Exception as _e:\n"
-                     f"        _mx(_e)")
+        ret_lines = f"    try:\n        return {call}\n    except Exception as _e:\n        _mx(_e)"
     else:
         ret_lines = f"    return {call}"
-    body = (f"def _x({', '.join(names)}):\n"
-            + ("\n".join(guards) + "\n" if guards else "")
-            + ret_lines)
-    ns = {"_cf": cfunc, "_ba": _bytes_addr, "_ma": _bytearray_addr,
-          "_sv": _str_view, "_aa": _arr_addr, "_ME": MojiError,
-          "_mx": _map_exception}
+    body = (
+        f"def _x({', '.join(names)}):\n" + ("\n".join(guards) + "\n" if guards else "") + ret_lines
+    )
+    ns = {
+        "_cf": cfunc,
+        "_ba": _bytes_addr,
+        "_ma": _bytearray_addr,
+        "_sv": _str_view,
+        "_aa": _arr_addr,
+        "_ME": MojiError,
+        "_mx": _map_exception,
+    }
     exec(body, ns)
     return ns["_x"]
 
@@ -2050,6 +2319,7 @@ def _make_expander(cfunc, types, raises: bool, fname: str):
 # --------------------------------------------------------------------------
 # AOT bundling: ship compiled kernels to machines with no Mojo toolchain
 # --------------------------------------------------------------------------
+
 
 def _type_tag(t):
     if _is_array_key(t):
@@ -2060,8 +2330,14 @@ def _type_tag(t):
 def _tag_type(tag):
     if isinstance(tag, list):
         return ("nd", _np.dtype(tag[1]), tag[2])
-    return {"int": int, "float": float, "bool": bool, "bytes": bytes,
-            "bytearray": bytearray, "str": str}[tag]
+    return {
+        "int": int,
+        "float": float,
+        "bool": bool,
+        "bytes": bytes,
+        "bytearray": bytearray,
+        "str": str,
+    }[tag]
 
 
 def bundle(path):
@@ -2070,20 +2346,21 @@ def bundle(path):
     Mojo toolchain via moji.load_bundle(path)."""
     import json
     import shutil
+
     out = Path(path)
     out.mkdir(parents=True, exist_ok=True)
-    manifest = {"moji": __version__, "toolchain": _mojo_version_string(),
-                "functions": {}}
+    manifest = {"moji": __version__, "toolchain": _mojo_version_string(), "functions": {}}
     for name, d in _REGISTRY.items():
         entries = []
         for types, entry in d._specializations.items():
             so = _CACHE_DIR / (entry[0].__module__ + ".so")
             shutil.copy2(so, out / so.name)
-            entries.append({"so": so.name,
-                            "py_name": d.__name__,
-                            "types": [_type_tag(t) for t in types],
-                            "raises": bool(entry[5]) if len(entry) > 5
-                                      else False})
+            entries.append({
+                "so": so.name,
+                "py_name": d.__name__,
+                "types": [_type_tag(t) for t in types],
+                "raises": bool(entry[5]) if len(entry) > 5 else False,
+            })
         if entries:
             manifest["functions"][name] = entries
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
@@ -2100,14 +2377,15 @@ class _BundledFunction:
 
     def __call__(self, *args):
         types = tuple(
-            ("nd", v.dtype, v.ndim)
-            if _np is not None and isinstance(v, _np.ndarray) else type(v)
-            for v in args)
+            ("nd", v.dtype, v.ndim) if _np is not None and isinstance(v, _np.ndarray) else type(v)
+            for v in args
+        )
         exp = self._table.get(types)
         if exp is None:
             raise MojiError(
                 f"{self.__name__}: no bundled specialization for "
-                f"{types!r}; bundles cannot compile (no toolchain)")
+                f"{types!r}; bundles cannot compile (no toolchain)"
+            )
         return exp(*args)
 
 
@@ -2116,6 +2394,7 @@ def load_bundle(path):
     Mojo toolchain; nothing here can compile."""
     import importlib.machinery
     import json
+
     p = Path(path)
     manifest = json.loads((p / "manifest.json").read_text())
     fns = {}
@@ -2123,22 +2402,19 @@ def load_bundle(path):
         bf = _BundledFunction(name)
         for e in entries:
             mod_name = Path(e["so"]).stem
-            loader = importlib.machinery.ExtensionFileLoader(
-                mod_name, str(p / e["so"]))
+            loader = importlib.machinery.ExtensionFileLoader(mod_name, str(p / e["so"]))
             spec = importlib.util.spec_from_loader(mod_name, loader)
             mod = importlib.util.module_from_spec(spec)
             loader.exec_module(mod)
             cfunc = getattr(mod, e["py_name"])
             types = tuple(_tag_type(t) for t in e["types"])
-            key = tuple(
-                ("nd", _np.dtype(t[1]), t[2]) if _is_array_key(t) else t
-                for t in types)
+            key = tuple(("nd", _np.dtype(t[1]), t[2]) if _is_array_key(t) else t for t in types)
             bf._add(key, _make_expander(cfunc, types, e["raises"], name))
         fns[name] = bf
     return fns
 
 
-def explain(fn):
+def explain(fn: object) -> str:
     """Everything an engineer needs to know about a jitted function, in
     one place: specializations and their dispatch class, per-loop SIMD
     verdicts, effects, and the kernel contracts. The front door; the
@@ -2146,42 +2422,49 @@ def explain(fn):
     d = info(fn)
     lines = [f"moji.explain: {d.__name__}"]
     if not d.signatures:
-        lines.append("  not yet compiled - call it once with real "
-                     "arguments to specialise")
-        lines.append("  (compilation is per argument-type signature and "
-                     "cached in ~/.cache/moji)")
+        lines.append("  not yet compiled - call it once with real arguments to specialise")
+        lines.append("  (compilation is per argument-type signature and cached in ~/.cache/moji)")
         return "\n".join(lines)
-    lines.append(f"  {len(d.signatures)} specialization(s), "
-                 f"nogil={'on' if d.nogil else 'off'}, "
-                 f"simd={'on' if d.simd else 'off'}, "
-                 f"fastmath={'on' if d.fastmath else 'off'}")
+    lines.append(
+        f"  {len(d.signatures)} specialization(s), "
+        f"nogil={'on' if d.nogil else 'off'}, "
+        f"simd={'on' if d.simd else 'off'}, "
+        f"fastmath={'on' if d.fastmath else 'off'}"
+    )
     for types in d.signatures:
         entry = d._specializations[types]
         has_buffers = entry[2]
         tags = []
         if not has_buffers and not entry[5]:
-            tags.append("eager-capable: jit(eager=True) gives the raw "
-                        "native callable (~0.17us dispatch)")
+            tags.append(
+                "eager-capable: jit(eager=True) gives the raw native callable (~0.17us dispatch)"
+            )
         elif has_buffers:
-            tags.append("buffer/array dispatch ~0.7-1.5us per call; "
-                        "amortise by moving loops inside the kernel")
+            tags.append(
+                "buffer/array dispatch ~0.7-1.5us per call; "
+                "amortise by moving loops inside the kernel"
+            )
         if entry[5]:
             tags.append("raises: wrapped for exception mapping")
         sig = ", ".join(
-            (f"ndarray[{t[1]},{t[2]}d]" if _is_array_key(t)
-             else t.__name__) for t in types)
+            (f"ndarray[{t[1]},{t[2]}d]" if _is_array_key(t) else t.__name__) for t in types
+        )
         lines.append(f"  ({sig})")
         for t in tags:
             lines.append(f"      {t}")
     rep = simd_report(d)
     for ln in rep.splitlines()[1:]:
         lines.append(" " + ln)
-    lines.append("  contracts: kernels do not bounds-check, do not wrap "
-                 "negative indices, and use 64-bit ints; strict float "
-                 "codegen may FMA-contract (drift grows with reduction "
-                 "length)")
-    lines.append("  check yourself: moji.verify(fn, *args) runs python "
-                 "and kernel on cloned inputs; moji.fuzz(fn) hunts "
-                 "counterexamples; moji.info(fn).mojo_source(*types) "
-                 "shows generated code")
+    lines.append(
+        "  contracts: kernels do not bounds-check, do not wrap "
+        "negative indices, and use 64-bit ints; strict float "
+        "codegen may FMA-contract (drift grows with reduction "
+        "length)"
+    )
+    lines.append(
+        "  check yourself: moji.verify(fn, *args) runs python "
+        "and kernel on cloned inputs; moji.fuzz(fn) hunts "
+        "counterexamples; moji.info(fn).mojo_source(*types) "
+        "shows generated code"
+    )
     return "\n".join(lines)

@@ -35,9 +35,53 @@ dev = ["pytest>=8", "ruff"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tools"]
+
+[tool.mypy]
+strict = true
+python_version = "3.15"
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "truthy-bool", "redundant-expr"]
+files = ["src", "tests", "tools"]
+mypy_path = "tools"
+# Written in an experiment's syntax; mypy decodes it correctly but cannot know `atoms` is a builtin.
+exclude = ["tests/atoms/test_syntax.py"]
 
 [tool.ruff]
 target-version = "py315"
 line-length = 100
+preview = true  # DOC* rules are preview-only; explicit-preview-rules keeps every other preview rule off
 # Files written in an experiment's syntax are not Python to ruff.
-extend-exclude = ["examples", "tests/test_atoms_syntax.py"]
+extend-exclude = ["examples", "tests/atoms/test_syntax.py"]
+src = ["src", "tools"]
+
+
+
+[tool.ruff.lint]
+explicit-preview-rules = true
+select = [
+    "E", "W", "F",     # pycodestyle, pyflakes
+    "I",               # isort
+    "B",               # bugbear
+    "UP",              # pyupgrade: PEP 695 generics and `type` aliases over TypeVar (UP046, UP047, UP040)
+    "C4",              # comprehensions: a list built only to feed sum()/any() (C419) and friends
+    "PERF",            # PERF401 and family: loops that should be comprehensions
+    "SIM",             # simplify
+    "RUF",             # ruff's own: mutable default, implicit Optional, unused noqa
+    "TRY",             # tryceratops: exceptions used as control flow, raise-in-except hygiene
+    "DOC501", "DOC502" # pydoclint: documented exceptions must match raised exceptions
+]
+ignore = [
+    "E501",            # the formatter owns line length
+    "TRY003",          # long messages in raise are the point: every guardrail teaches
+]
+
+[tool.ruff.lint.pydocstyle]
+# TODO(bruk): pick the docstring convention pydoclint should parse ("google", "numpy", or "pep257").
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["DOC501", "DOC502"]
+
+[tool.ruff.format]
+docstring-code-format = true

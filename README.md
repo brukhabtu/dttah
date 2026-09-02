@@ -76,18 +76,41 @@ contracts, and the config-to-source-to-native generator pattern.
 .claude-plugin/     plugin manifest and the marketplace catalog (source ".")
 skills/             the moji skills
 src/dttah.pth       registers the codecs at interpreter startup
-src/dttah/          the package: codecs (atoms), moji (library in moji/_jit.py), registry in _codecs.py
-examples/           files written in an experiment's syntax
-tests/
+src/dttah/atoms/    the atoms experiment: _namespace.py (the builtin), _codec.py (the rewrite)
+src/dttah/moji/     the moji experiment: _jit.py (the library), serializer.py
+src/dttah/          shared: _codecs.py (registry), _register.py (startup), py.typed
+examples/<exp>/     files written in an experiment's syntax
+tests/<exp>/        one directory per experiment; shared tools tested at the top level
+tools/              ratchet.py, ratchet.json
 ```
 
 ## Adding a codec experiment
 
-1. `src/dttah/<name>_codec.py` exposing `transform(text: str) -> str`. Keep every import lazy
+1. `src/dttah/<name>/_codec.py` exposing `transform(text: str) -> str`. Keep every import lazy
    so registration stays cheap. Never insert or remove lines: the script tokenizer skips one
    decoded line after reading the coding cookie, and tracebacks should stay honest.
-2. Add `"<name>": "dttah.<name>_codec"` to `CODECS` in `dttah/_codecs.py`.
+2. Add `"<name>": ("dttah.<name>._codec", {builtins the rewritten code needs})` to `CODECS` in `dttah/_codecs.py`.
 3. Tests: unit tests for `transform` in plain Python, plus one file that uses the codec itself.
+
+## Developing
+
+```bash
+uv sync --group dev --extra moji --prerelease=allow
+uv run ruff check src tests tools && uv run ruff format --check src tests tools
+uv run mypy                        # the typecheck command: strict, whole project, run in CI
+uv run tools/ratchet.py            # inherited findings may fall, never rise
+uv run pytest
+```
+
+New code is held at zero under ruff and mypy strict. The moji library predates that
+standard; its remaining findings are frozen in `tools/ratchet.json`, and the ratchet fails
+on any increase. Lower a number by fixing findings, then `uv run tools/ratchet.py --update`.
+
+Test layers: `tests/atoms/test_codec.py` and `tests/test_ratchet.py` are unit tests of pure functions;
+`tests/atoms/test_syntax.py` is a functional test written in the experiment's own syntax and is
+excluded from ruff and mypy for that reason; `tests/moji/test_toolchain.py` is an adapter test
+against the real Mojo toolchain and skips without it. moji's conformance suite lives with its
+benchmarks outside this repo for now.
 
 ## License
 

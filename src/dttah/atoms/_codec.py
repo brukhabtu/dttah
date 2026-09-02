@@ -1,16 +1,14 @@
 """`# coding: atoms` — rewrites `$name` to `atoms.name` before Python sees the file.
 
-Only `builtins` loads at registration; everything else is lazy so interpreter startup stays
-within a millisecond of a bare one.
+Every import is lazy so interpreter startup stays within a millisecond of a bare one; the
+`atoms` builtin itself is bound by the registry at startup.
 """
-import builtins
 
 lazy import io
 lazy import keyword
 lazy import tokenize
-lazy import dttah.atoms as atoms
 
-SIGIL, PLACEHOLDER = "$", "\u01c0"  # U+01C0 is XID_Start, so `ǀok` tokenizes as one NAME
+SIGIL, PLACEHOLDER = "$", "\u01c0"  # U+01C0 (dental click) is XID_Start: `$ok` becomes one NAME
 
 
 def _rewrite(name: str) -> str:
@@ -24,7 +22,6 @@ def _rewrite(name: str) -> str:
 def transform(text: str) -> str:
     if SIGIL not in text:
         return text
-    builtins.atoms = atoms  # first real use: make the namespace a builtin
     # Tokenize a copy with `$` swapped for an identifier character, only to learn where the
     # atom tokens are. Splice the rewrites into the ORIGINAL text, so strings, comments and
     # everything else are left byte-for-byte alone.
