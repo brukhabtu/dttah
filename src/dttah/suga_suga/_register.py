@@ -3,7 +3,7 @@ plus whatever tiny modules the codecs need as builtins.
 
 Two ways in, same transforms. `# coding: <name>` goes through the codec registered here and
 works for any file. Comment-free mode goes through the loader patch at the bottom and works
-for modules of packages that opted in (see `dttah._auto`).
+for modules of packages that opted in (see `dttah.suga_suga._auto`).
 """
 
 import builtins
@@ -17,8 +17,17 @@ lazy from collections.abc import Buffer  # annotations only; never resolved at r
 lazy from types import CodeType
 lazy from typing import Any
 
-from dttah._codecs import CODECS
-lazy from dttah import _auto
+lazy from dttah.suga_suga import Codec, _auto
+
+# The registry. A plugin is a package with a `CODEC` attribute. The list is static: finding
+# plugins by scanning installed packages would cost milliseconds on every interpreter launch.
+# It lives in this module, not one of its own, because each module loaded at startup costs
+# about a tenth of the millisecond all of this is allowed. Order is the order comment-free
+# mode applies the codecs in.
+PLUGINS = ("dttah.units", "dttah.atoms")
+CODECS: dict[str, Codec] = {
+    codec.name: codec for codec in (importlib.import_module(name).CODEC for name in PLUGINS)
+}
 
 
 def _codec_for(name: str, module_name: str) -> codecs.CodecInfo:
@@ -50,12 +59,12 @@ def _codec_for(name: str, module_name: str) -> codecs.CodecInfo:
 def search(name: str) -> codecs.CodecInfo | None:
     key = name.lower().replace("-", "_")
     codec = CODECS.get(key)
-    return _codec_for(key, codec[0]) if codec else None
+    return _codec_for(key, codec.transform) if codec else None
 
 
 codecs.register(search)
 for _codec in CODECS.values():
-    for _name, _module in _codec[1].items():
+    for _name, _module in _codec.builtins.items():
         setattr(builtins, _name, importlib.import_module(_module))
 
 
@@ -64,7 +73,7 @@ for _codec in CODECS.values():
 # one regex scan. The stdlib and dttah itself are never rewritten, and are ruled out before
 # anything else: deciding whether to rewrite imports both (`re` included), and rewriting them
 # while they are half-imported would recurse.
-_SNIFF = b"|".join(b"(?:" + codec[2] + b")" for codec in CODECS.values())
+_SNIFF = b"|".join(b"(?:" + codec.sniff + b")" for codec in CODECS.values())
 _SKIP = sys.stdlib_module_names | {"dttah"}
 _compile = _bootstrap_external.SourceFileLoader.source_to_code
 

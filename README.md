@@ -6,8 +6,9 @@ them anywhere else would be irresponsible.
 
 | Experiment | What it is | Install |
 |---|---|---|
-| `atoms` | `:name` as an Elixir-style atom, via a source codec | `uv add dttah` |
-| `units` | `100m` and `9.58s` as quantities with dimensions, via a source codec | `uv add dttah` |
+| `suga_suga` | the framework for syntactic sugar: rewrites source before Python compiles it | `uv add dttah` |
+| `atoms` | `:name` as an Elixir-style atom; a suga suga plugin | `uv add dttah` |
+| `units` | `100m` and `9.58s` as quantities with dimensions; a suga suga plugin | `uv add dttah` |
 | `moji` | compiled Python kernels through the Mojo toolchain | `uv add "dttah[moji]" --prerelease=allow` |
 
 Requires Python 3.15. The plugin adds four skills for writing, tuning, verifying, and generating
@@ -186,15 +187,17 @@ contracts, and the config-to-source-to-native generator pattern.
 .claude-plugin/     plugin manifest and the marketplace catalog (source ".")
 skills/             the moji skills
 src/dttah.pth       registers the codecs at interpreter startup
-src/dttah/atoms/    the atoms experiment: _namespace.py (the builtin, a table of atoms and
+src/dttah/suga_suga/  the framework atoms and units plug into: __init__.py (the Codec a plugin
+                    supplies), _register.py (the plugin list, coding-line codecs and the loader
+                    patch, at startup), _auto.py and _pytest_plugin.py (comment-free mode),
+                    _splice.py (token-position edits)
+src/dttah/atoms/    the atoms plugin: _namespace.py (the builtin, a table of atoms and
                     nothing else), _atom.py (how atoms are made), _codec.py (the rewrite)
-src/dttah/units/    the units experiment: _quantity.py (the library: the type, the unit table,
+src/dttah/units/    the units plugin: _quantity.py (the library: the type, the unit table,
                     exact literals), _codec.py (the syntax: the rewrite), _namespace.py (the
                     builtin the rewritten code reaches the library through)
 src/dttah/moji/     the moji experiment: _jit.py (the library), serializer.py
-src/dttah/          shared: _codecs.py (registry), _register.py (startup), _auto.py and
-                    _pytest_plugin.py (comment-free mode), _splice.py (token-position edits
-                    shared by the codecs), py.typed
+src/dttah/          py.typed
 examples/<exp>/     a small project of its own per experiment, opted in from its pyproject.toml
 tests/<exp>/        one directory per experiment; shared tools tested at the top level
 tools/              ratchet.py, ratchet.json
@@ -226,7 +229,7 @@ pytest plugins.
 Both routes run the same transform and can be mixed. The coding line is still the only way for
 a file run as `python file.py`, and for a standalone script that belongs to no project.
 
-How it works: `dttah._register` wraps `SourceFileLoader.source_to_code`, which Python calls
+How it works: `dttah.suga_suga._register` wraps `SourceFileLoader.source_to_code`, which Python calls
 only when a module's bytecode is missing or stale. A file the codec's sniff pattern does not
 match costs one regex scan; the entry points are read once, the first time a matching file is
 compiled.
@@ -247,17 +250,35 @@ cd examples/atoms && uv run python -m orders && uv run pytest
 cd examples/units && uv run python -m sprint && uv run pytest
 ```
 
-## Adding a codec experiment
+## Adding a suga suga plugin
 
-1. `src/dttah/<name>/_codec.py` exposing `transform(text: str) -> str`. Tokenize to find the syntax,
-   then rewrite those spans with `dttah._splice.splice`. Keep every import lazy
-   so registration stays cheap. Never insert or remove lines: the script tokenizer skips one
-   decoded line after reading the coding cookie, and tracebacks should stay honest.
-2. Add `"<name>": ("dttah.<name>._codec", {builtins the rewritten code needs}, b"<sniff>")` to
-   `CODECS` in `dttah/_codecs.py`. The sniff is a bytes regex that matches every file using the
-   syntax; comment-free mode skips any file it does not match. The transform may import only the
-   stdlib and dttah, because those are the modules comment-free mode never rewrites.
-3. Tests: unit tests for `transform` in plain Python, plus one file that uses the codec itself.
+`dttah.suga_suga` knows nothing about any one syntax. A plugin is a package that tells it four
+things, and `dttah.atoms` and `dttah.units` are the two there are.
+
+1. `src/dttah/<name>/_codec.py` exposing `transform(text: str) -> str`. Tokenize to find the
+   syntax, then rewrite those spans with `dttah.suga_suga.splice`. Never insert or remove
+   lines: the script tokenizer skips one decoded line after reading the coding cookie, and
+   tracebacks should stay honest. The transform may import only the stdlib and dttah, because
+   those are the modules comment-free mode never rewrites.
+2. `src/dttah/<name>/__init__.py` exposing `CODEC`:
+
+   ```python
+   from dttah.suga_suga import Codec
+
+   CODEC = Codec(
+       "<name>",                       # the coding line and the entry-point group
+       transform="dttah.<name>._codec",
+       sniff=rb"<regex>",              # matches every file using the syntax
+       builtins={"__<name>__": "dttah.<name>._namespace"},  # what rewritten code reads
+   )
+   ```
+
+   This file and the builtin modules load at every interpreter startup, so keep every other
+   import in them lazy.
+3. Add `"dttah.<name>"` to `PLUGINS` in `dttah/suga_suga/_register.py`. The list is static
+   because finding plugins by scanning installed packages would cost milliseconds at startup.
+4. Tests: unit tests for `transform` in plain Python, plus one file that uses the syntax
+   itself. `tests/test_suga_suga.py` checks every plugin against the contract above.
 
 ## Developing
 
@@ -274,7 +295,7 @@ standard; its remaining findings are frozen in `tools/ratchet.json`, and the rat
 on any increase. Lower a number by fixing findings, then `uv run tools/ratchet.py --update`.
 
 Test layers: `tests/atoms/test_codec.py`, `tests/units/test_codec.py` (the syntax), `tests/units/test_quantity.py` (the library) and `tests/test_ratchet.py` are unit tests of pure functions;
-`tests/test_auto.py` has unit tests for comment-free mode's decisions plus functional tests that
+`tests/test_suga_suga.py` checks each plugin against the framework's contract. `tests/test_auto.py` has unit tests for comment-free mode's decisions plus functional tests that
 run a fresh interpreter over a throwaway project;
 `tests/atoms/test_syntax.py` and `tests/units/test_syntax.py` are functional tests written in the
 experiment's own syntax and are excluded from ruff and mypy for that reason; `tests/moji/test_toolchain.py` is an adapter test

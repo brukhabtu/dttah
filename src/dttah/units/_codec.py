@@ -14,15 +14,15 @@ lazy import io
 lazy import re
 lazy import tokenize
 
-lazy from dttah._codecs import CODECS
-lazy from dttah._splice import Edit, splice
+lazy from dttah.suga_suga._splice import Edit, splice
+lazy from dttah.units import CODEC
 lazy from dttah.units._quantity import UNITS
 
 _DECIMAL = r"(?:[0-9][0-9_]*\.?[0-9_]*|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?"
 
 
 def transform(text: str) -> str:
-    if not re.search(CODECS["units"][2].decode(), text):
+    if not re.search(CODEC.sniff.decode(), text):
         return text
     edits: list[Edit] = []
     number = None
