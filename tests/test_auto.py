@@ -7,6 +7,7 @@ seen the files. None of the files written here carry a `# coding:` line.
 
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -32,20 +33,45 @@ def test_codecs_for(module: str, want: tuple[str, ...]) -> None:
     assert codecs_for(module, DECLARED) == want
 
 
-ROOTS = (("/proj/", ("atoms",)),)
+# Directories stand in as (device, inode) pairs; each case lists a file's from nearest up.
+FILESYSTEM, HOME, PROJECT, TESTS, VENV, SITE, USR = (
+    (0, 1),
+    (0, 2),
+    (0, 3),
+    (0, 4),
+    (0, 5),
+    (0, 6),
+    (1, 1),
+)
+ROOTS = {PROJECT: ("atoms",)}
+INSTALLED = frozenset({VENV, SITE, USR})
 
 
 @pytest.mark.parametrize(
-    ("path", "want"),
+    ("ancestors", "want"),
     [
-        ("/proj/tests/helper.py", ("atoms",)),
-        ("/proj/.venv/lib/site-packages/dep.py", ()),
-        ("/project/helper.py", ()),
-        ("/elsewhere/helper.py", ()),
+        ((PROJECT, HOME, FILESYSTEM), ("atoms",)),
+        ((TESTS, PROJECT, HOME, FILESYSTEM), ("atoms",)),
+        ((HOME, FILESYSTEM), ()),
+        ((SITE, VENV, PROJECT, HOME, FILESYSTEM), ()),  # the environment sits in the project
+        ((VENV, PROJECT, HOME, FILESYSTEM), ()),
+        ((PROJECT, USR, FILESYSTEM), ("atoms",)),  # the project sits in the prefix
+        ((), ()),
     ],
 )
-def test_codecs_under(path: str, want: tuple[str, ...]) -> None:
-    assert codecs_under(path, ROOTS, "/proj/.venv/") == want
+def test_codecs_under(ancestors: tuple[tuple[int, int], ...], want: tuple[str, ...]) -> None:
+    assert codecs_under(ancestors, ROOTS, INSTALLED) == want
+
+
+def test_codecs_under_a_root_that_is_also_the_prefix() -> None:
+    # An environment made at the project's root: the root still counts, its packages do not.
+    assert codecs_under((PROJECT, HOME), ROOTS, frozenset({PROJECT, SITE})) == ("atoms",)
+    assert codecs_under((SITE, PROJECT, HOME), ROOTS, frozenset({PROJECT, SITE})) == ()
+
+
+def test_codecs_under_nested_roots_gives_each_codec_once() -> None:
+    roots = {PROJECT: ("atoms",), TESTS: ("units", "atoms")}
+    assert codecs_under((TESTS, PROJECT, HOME), roots, INSTALLED) == ("units", "atoms")
 
 
 @pytest.mark.parametrize(
@@ -143,3 +169,80 @@ def test_pytest_files_run_without_a_coding_line(tmp_path: Path) -> None:
     # pytest's assertion rewriting still ran: the failure shows the computed value, which a
     # plain `assert` could not.
     assert "assert 0 == 1" in result.stdout
+
+
+def _project_with_a_helper(root: Path) -> None:
+    """Write a project whose test imports `lib/helper.py`, a module of no declared package."""
+    (root / "lib").mkdir(parents=True)
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0"\n\n'
+        '[project.entry-points."dttah.atoms"]\ndemo = "demo"\n'
+    )
+    (root / "lib" / "helper.py").write_text("FROM_HELPER = :helped\n")
+    (root / "test_demo.py").write_text(
+        "from helper import FROM_HELPER\n\ndef test_helper():\n    assert FROM_HELPER is :helped\n"
+    )
+
+
+def _pytest_with_helper_at(
+    project: Path, lib: Path, python: str = sys.executable
+) -> subprocess.CompletedProcess[str]:
+    """Run pytest in `project`, importing the helper through the path `lib`."""
+    return subprocess.run(
+        [python, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+        cwd=project,
+        env={"PYTHONPATH": str(lib), "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_helper_reached_through_a_symlink_is_transformed(tmp_path: Path) -> None:
+    project = tmp_path / "real"
+    _project_with_a_helper(project)
+    (tmp_path / "link").symlink_to(project, target_is_directory=True)
+    result = _pytest_with_helper_at(project, tmp_path / "link" / "lib")
+    assert "1 passed" in result.stdout, result.stdout + result.stderr
+
+
+def test_helper_reached_by_another_letter_case_is_transformed(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    _project_with_a_helper(project)
+    shouted = tmp_path / "PROJECT" / "lib"
+    if not shouted.exists():
+        pytest.skip("this filesystem tells PROJECT from project")
+    result = _pytest_with_helper_at(project, shouted)
+    assert "1 passed" in result.stdout, result.stdout + result.stderr
+
+
+def test_helper_in_a_project_under_the_interpreter_prefix_is_transformed(tmp_path: Path) -> None:
+    # An interpreter whose prefix holds the project: a fresh environment that borrows this
+    # one's packages, with the project inside it.
+    prefix = tmp_path / "env"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(prefix)], check=True)
+    ours = sysconfig.get_paths()["purelib"]
+    (site_packages,) = prefix.glob("lib/python*/site-packages")
+    (site_packages / "borrowed.pth").write_text(f"import site; site.addsitedir({ours!r})\n")
+    project = prefix / "src" / "app"
+    _project_with_a_helper(project)
+    result = _pytest_with_helper_at(project, project / "lib", str(prefix / "bin" / "python"))
+    assert "1 passed" in result.stdout, result.stdout + result.stderr
+
+
+def test_installed_module_that_did_not_opt_in_is_not_transformed(tmp_path: Path) -> None:
+    # The environment sits inside the project, as `.venv` does: its packages stay untouched.
+    project = tmp_path / "app"
+    _project_with_a_helper(project)
+    prefix = project / ".venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(prefix)], check=True)
+    ours = sysconfig.get_paths()["purelib"]
+    (site_packages,) = prefix.glob("lib/python*/site-packages")
+    (site_packages / "borrowed.pth").write_text(f"import site; site.addsitedir({ours!r})\n")
+    (site_packages / "installed.py").write_text("NOT_OURS = :nope\n")
+    (project / "test_demo.py").write_text(
+        "import pytest\n\ndef test_installed():\n"
+        "    with pytest.raises(SyntaxError):\n        import installed\n"
+    )
+    result = _pytest_with_helper_at(project, project / "lib", str(prefix / "bin" / "python"))
+    assert "1 passed" in result.stdout, result.stdout + result.stderr

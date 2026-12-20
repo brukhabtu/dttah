@@ -211,7 +211,11 @@ re-sync after changing the entry points). Under pytest, test files and `conftest
 codecs the project at pytest's rootdir declares, and assertion rewriting still applies.
 
 Under pytest the same goes for anything else in the project a test imports, such as a helper
-module next to the tests, whether or not the project is installed.
+module next to the tests, whether or not the project is installed. "In the project" means
+under pytest's rootdir, however the path is spelled: through a symlink, in another letter case,
+or with the project inside the interpreter's prefix. Installed code is never rewritten this
+way, including an environment such as `.venv` that sits inside the project and the modules of
+pytest plugins.
 
 Both routes run the same transform and can be mixed. The coding line is still the only way for
 a file run as `python file.py`, and for a standalone script that belongs to no project.
