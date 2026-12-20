@@ -1,6 +1,8 @@
 # coding: units
 """Runs under pytest; the file itself uses the codec, so this is an end-to-end test."""
 
+import math
+
 import pytest
 
 
@@ -13,6 +15,17 @@ def test_units_of_one_dimension_are_the_same_scale() -> None:
     assert 90min == 1.5h
     assert 1.5e3m == 1.5km
     assert 1_000g == 1kg
+
+
+def test_what_is_written_is_exact() -> None:
+    assert 0.7cm == 7mm
+    assert 0.1mm + 0.2mm == 0.3mm
+    assert {0.7cm, 7mm, 7_000um} == {7mm}
+    assert repr(0.7cm) == "0.007 m"
+
+
+def test_trig_then_round_back_to_the_grid() -> None:
+    assert (10mm * math.sin(math.radians(30))).nearest(1um) == 5mm
 
 
 def test_dividing_makes_a_derived_quantity() -> None:

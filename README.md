@@ -116,20 +116,36 @@ distance + time                  # TypeError: cannot add m and s
 ```
 
 A decimal number with a unit name directly after it is a quantity: `100m` rewrites to
-`(100*__units__.m)`, so `3m**2` and `-5m` mean what they look like. Quantities are stored in SI
-base units, so `1km` and `1000m` are the same quantity with no conversion step.
+`__units__.__literal__('100', 'm')`, a call, so `3m**2` and `-5m` mean what they look like.
 Multiplying and dividing combine dimensions; adding or comparing mismatched ones raises. A
 result with no dimensions left is a plain number, so dividing by a unit is how to read a
 quantity in that unit.
 
-Values are ordinary floats, so `==` is float equality: `0.7cm == 7mm` is `False` for the same
-reason `0.1 + 0.2 == 0.3` is. Compare within a tolerance: `abs(a - b) < 1mm`.
+What you write is exact. A quantity is an integer count on a fixed grid of 1 nm, 1 µg and
+1 ns, a thousand times finer than a mill or lathe positions, and the number in a literal is
+read as the text you typed, never as a float:
 
-Units so far: `m km cm mm`, `kg g`, `s ms min h`. A number followed by any other name is left
-alone and Python reports its own error. Hex, octal, binary and imaginary literals never take a
-unit: in `0x1cm` the `c` is a hex digit. No unit is spelled like a keyword, so legal Python such
-as `1if x else 2` is never rewritten; that rules out `in` for inches. Compound units are
-arithmetic, not syntax: write `10m / 1s`, not `10m/s`.
+```python
+0.7cm == 7mm                     # True; as floats it would be False
+0.1mm + 0.2mm == 0.3mm           # True
+repr(0.7cm)                      # '0.007 m'
+reach = 10mm * math.sin(angle)   # trig works: the count is now a float
+reach.nearest(1um)               # back on the grid, exact again; round(reach) snaps to 1 nm
+```
+
+Adding, subtracting, comparing and multiplying exact quantities stays exact. Dividing, or
+multiplying by a float, gives a quantity with a float count, as `7 / 2` gives a float. A
+literal finer than the grid, such as `0.0001um`, raises `ValueError` when its line runs.
+
+Units so far: `m km cm mm um`, `kg g`, `s ms min h`. A number followed by any other name is
+left alone and Python reports its own error. Hex, octal, binary and imaginary literals never
+take a unit: in `0x1cm` the `c` is a hex digit. No unit is spelled like a keyword, so legal
+Python such as `1if x else 2` is never rewritten; that rules out `in` for inches. Compound
+units are arithmetic, not syntax: write `10m / 1s`, not `10m/s`.
+
+The syntax and the library are separate modules. `dttah.units._codec` only rewrites text and
+knows the unit names. `dttah.units._quantity` is the quantity type, and works from plain
+Python with no codec: `from dttah.units import UNITS, literal`.
 
 Dimensions are checked when the code runs, not by mypy.
 
@@ -166,8 +182,9 @@ skills/             the moji skills
 src/dttah.pth       registers the codecs at interpreter startup
 src/dttah/atoms/    the atoms experiment: _namespace.py (the builtin, a table of atoms and
                     nothing else), _atom.py (how atoms are made), _codec.py (the rewrite)
-src/dttah/units/    the units experiment: _quantity.py (the type and unit table), _namespace.py
-                    (the builtin), _codec.py (the rewrite)
+src/dttah/units/    the units experiment: _quantity.py (the library: the type, the unit table,
+                    exact literals), _codec.py (the syntax: the rewrite), _namespace.py (the
+                    builtin the rewritten code reaches the library through)
 src/dttah/moji/     the moji experiment: _jit.py (the library), serializer.py
 src/dttah/          shared: _codecs.py (registry), _register.py (startup), _auto.py and
                     _pytest_plugin.py (comment-free mode), _splice.py (token-position edits
@@ -235,7 +252,7 @@ New code is held at zero under ruff and mypy strict. The moji library predates t
 standard; its remaining findings are frozen in `tools/ratchet.json`, and the ratchet fails
 on any increase. Lower a number by fixing findings, then `uv run tools/ratchet.py --update`.
 
-Test layers: `tests/atoms/test_codec.py`, `tests/units/test_codec.py` and `tests/test_ratchet.py` are unit tests of pure functions;
+Test layers: `tests/atoms/test_codec.py`, `tests/units/test_codec.py` (the syntax), `tests/units/test_quantity.py` (the library) and `tests/test_ratchet.py` are unit tests of pure functions;
 `tests/test_auto.py` has unit tests for comment-free mode's decisions plus functional tests that
 run a fresh interpreter over a throwaway project;
 `tests/atoms/test_syntax.py` and `tests/units/test_syntax.py` are functional tests written in the

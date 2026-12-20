@@ -1,4 +1,8 @@
-"""`# coding: units` — rewrites `100m` to `(100*__units__.m)` before Python sees the file.
+"""`# coding: units` — rewrites `100m` to `__units__.__literal__('100', 'm')`.
+
+This is the syntax. What a quantity is and does belongs to the library,
+`dttah.units._quantity`; from it this module takes only the set of unit names. The number is
+handed over as the text that was written, never as a float, so the library can keep it exact.
 
 A unit literal is a decimal number with a unit name directly after it. A number followed by
 any other name is left alone, so Python reports its own error for `5parsecs`, and so do hex,
@@ -31,7 +35,7 @@ def transform(text: str) -> str:
                 and tok.string in UNITS
                 and re.fullmatch(_DECIMAL, number.string)
             ):
-                new = f"({number.string}*__units__.{tok.string})"
+                new = f"__units__.__literal__('{number.string}', '{tok.string}')"
                 edits.append((number.start[0], number.start[1], tok.end[1], new))
             number = tok if tok.type == tokenize.NUMBER else None
     except tokenize.TokenError, SyntaxError:

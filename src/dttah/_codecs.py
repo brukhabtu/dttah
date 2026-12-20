@@ -19,7 +19,7 @@ CODECS: dict[str, Codec] = {
     "units": (
         "dttah.units._codec",
         {"__units__": "dttah.units._namespace"},
-        rb"[0-9.](?:km|cm|mm|ms|min|kg|m|s|h|g)\b",  # tests check this covers every unit
+        rb"[0-9.](?:km|cm|mm|um|ms|min|kg|m|s|h|g)\b",  # tests check this covers every unit
     ),
     "atoms": (
         "dttah.atoms._codec",
