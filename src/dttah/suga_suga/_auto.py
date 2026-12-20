@@ -12,8 +12,8 @@ plugin does that for the project under test, so test files and helpers that belo
 declared package are covered too. Directories are told apart by what they are on disk, not by
 how their path is spelled, so a symlink or a different letter case reaches the same project.
 
-Plugins from other projects are found here too. A project names its plugin package in the
-entry-point group `dttah.plugins`:
+Plugins are found here too. A project names its plugin package in the entry-point group
+`dttah.plugins`:
 
     [project.entry-points."dttah.plugins"]
     units = "quantities"
@@ -33,7 +33,6 @@ lazy import sysconfig
 lazy import threading
 lazy from collections.abc import Collection, Iterable, Iterator, Mapping
 
-from dttah.suga_suga._register import CODECS
 lazy from dttah.suga_suga import Codec
 
 GROUP_PREFIX = "dttah."
@@ -41,7 +40,7 @@ PLUGIN_GROUP = GROUP_PREFIX + "plugins"
 
 type Place = tuple[int, int]  # a directory's device and inode: one value however it is spelled
 
-_codecs: dict[str, Codec] | None = None  # every codec: dttah's own, then the ones found
+_codecs: dict[str, Codec] | None = None  # every plugin's codec, once they have been found
 _declared: dict[str, frozenset[str]] = {}  # codec -> the packages that opted in to it
 _plugin_directories: list[str] = []
 _finding = False
@@ -52,15 +51,15 @@ class PluginError(Exception):
     """A plugin cannot be used, or two of them cannot be used together."""
 
 
-def combined(own: Mapping[str, Codec], found: Iterable[tuple[str, Codec]]) -> dict[str, Codec]:
-    """Return dttah's own codecs followed by those `found`, each with the package it came from.
+def combined(found: Iterable[tuple[str, Codec]]) -> dict[str, Codec]:
+    """Return the codecs `found`, by name; each comes with the package that supplied it.
 
     Raises:
-        PluginError: a found codec takes a name already in use, or the name that is this
-            mechanism's own entry-point group, or asks for builtins.
+        PluginError: a codec takes a name already in use, or the name that is this mechanism's
+            own entry-point group.
     """
-    registry = dict(own)
-    owner = dict.fromkeys(own, "dttah")
+    registry: dict[str, Codec] = {}
+    owner: dict[str, str] = {}
     for package, codec in found:
         if codec.name in registry:
             raise PluginError(
@@ -72,13 +71,6 @@ def combined(own: Mapping[str, Codec], found: Iterable[tuple[str, Codec]]) -> di
             raise PluginError(
                 f"{package} names its codec {codec.name!r}, but {PLUGIN_GROUP!r} is the "
                 f"entry-point group plugins are found by; choose another name"
-            )
-        if codec.builtins:
-            raise PluginError(
-                f"{package} asks for the builtins {sorted(codec.builtins)}. Builtins are bound "
-                f"at interpreter startup and a plugin outside dttah is not known then, so a "
-                f"file run from cached bytecode would not find them; have the rewritten code "
-                f"import what it uses"
             )
         registry[codec.name] = codec
         owner[codec.name] = package
@@ -103,11 +95,11 @@ def _already_found() -> dict[str, Codec] | None:
 
 
 def codecs() -> Mapping[str, Codec]:
-    """Return every codec, looking for plugins from other projects the first time.
+    """Return every codec, looking for plugins the first time.
 
     A plugin's modules are compiled while it is being imported here, which asks this function
-    again; that inner call gets dttah's own codecs, since a plugin cannot be written in a
-    syntax that is not found yet.
+    again; that inner call gets no codecs, since a plugin cannot be written in a syntax that
+    is not found yet.
     """
     global _codecs, _finding, _lock
     if _codecs is not None:
@@ -116,7 +108,7 @@ def codecs() -> Mapping[str, Codec]:
         _lock = threading.RLock()  # two threads may both make one; both then find the same
     with _lock:
         if _finding:
-            return CODECS
+            return {}
         found = _already_found()  # another thread may have finished while this one waited
         if found is not None:
             return found
@@ -125,7 +117,7 @@ def codecs() -> Mapping[str, Codec]:
             entry_points = importlib.metadata.entry_points()
             packages = sorted({ep.value for ep in entry_points.select(group=PLUGIN_GROUP)})
             plugins = [(package, importlib.import_module(package)) for package in packages]
-            registry = combined(CODECS, ((package, module.CODEC) for package, module in plugins))
+            registry = combined((package, module.CODEC) for package, module in plugins)
             _plugin_directories.extend(
                 os.path.dirname(module.__file__) for _, module in plugins if module.__file__
             )

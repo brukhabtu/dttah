@@ -1,11 +1,12 @@
 """How atoms are made, and the guard the codec puts on slices.
 
-This is the code behind the `__atoms__` builtin. It lives here, not in the table module
-`dttah.atoms._namespace`, so that it can import and name things like any other module: in the
-table every global is an atom's value, and an atom called `:sentinel` or `:sys` would otherwise
+This is the code behind the table of atoms. It lives here, not in the table module
+`atoms.__suga__`, so that it can import and name things like any other module: in the table
+every global is an atom's value, and an atom called `:sentinel` or `:sys` would otherwise
 replace the very thing this code calls.
 
-Imported at interpreter startup, so everything that is not always loaded is imported lazily.
+Imported the first time a process reads an atom, so what only some atoms need is imported
+lazily.
 """
 
 import sys
@@ -13,7 +14,7 @@ lazy import ctypes
 lazy import warnings
 lazy from typing import Any
 
-TABLE = "dttah.atoms._namespace"
+TABLE = "atoms.__suga__"
 
 _set_immortal: Any = None  # the interpreter's call, False if unavailable; found on first use
 
@@ -76,7 +77,7 @@ def bound[T](value: T, name: str, atom_in_file: bool) -> T:
     The codec wraps the bound of every slice that is exactly `:name`.
     """
     if atom_in_file or name in _table():
-        from dttah.atoms import AmbiguousSliceWarning
+        from atoms import AmbiguousSliceWarning
 
         warnings.warn(
             f"[:{name}] is a slice up to the variable {name}, but :{name} is also an atom. "

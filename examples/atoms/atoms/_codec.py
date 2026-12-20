@@ -1,4 +1,4 @@
-"""`# coding: atoms` — rewrites `:name` to `__atoms__.name` before Python sees the file.
+"""The syntax: rewrites `:name` to `__suga__.atoms.name` before Python sees the file.
 
 Python already uses `:` for slices, annotations, dict entries, lambdas and block headers, so a
 colon is an atom only where all of these hold:
@@ -11,8 +11,8 @@ colon is an atom only where all of these hold:
 
 Slices are hashable, so with a variable `ok` in scope `d[:ok] = 1` stores under a slice and
 raises nothing. A slice that is exactly `:name`, alone or as one element of an index, is
-therefore guarded: it becomes `x[:__atoms__.__bound__(name, "name", ...)]`, which returns the bound
-unchanged and warns, every time the process reaches it, if `:name` is an atom in this file or
+therefore guarded: it becomes `x[:__suga__.atoms.__bound__(name, "name", ...)]`, which returns
+the bound unchanged and warns, every time the process reaches it, if `:name` is an atom in this file or
 anywhere in the process. Slices inside an f-string are left exactly as written, because
 `f"{a[:n]=}"` prints its own source.
 
@@ -32,12 +32,13 @@ later on the line. `for x in a,:y: int = 1` is legal Python (the body annotates 
 `for x in a, :y: pass` can only be the atom. There the line is given to Python's parser, and
 it is an atom only if the line is not legal Python as written.
 
-The rewritten code reads atoms from a builtin named `__atoms__` rather than `atoms`, so a
-variable, parameter or import called `atoms` cannot stand in for it. A name starting with two
-underscores is never an atom.
+The rewritten code reads atoms from `__suga__.atoms`, an attribute of the framework's builtin,
+and not from a name `atoms`, so a variable, parameter or import called `atoms` cannot stand in
+for it. `__suga__.atoms` is the module `atoms.__suga__`, imported the first time it is read.
+A name starting with two underscores is never an atom.
 
-Every import is lazy so interpreter startup stays within a millisecond of a bare one; the
-`__atoms__` builtin itself is bound by the registry at startup.
+Every import is lazy: this module is loaded only to rewrite a file, and most files it is
+handed have no atom in them.
 """
 
 lazy import ast
@@ -63,11 +64,15 @@ _CONSTANTS = frozenset({"None", "True", "False"})
 _STRING_STARTS = frozenset({tokenize.FSTRING_START, tokenize.TSTRING_START})
 _STRING_ENDS = frozenset({tokenize.FSTRING_END, tokenize.TSTRING_END})
 _MATCH_WORDS = frozenset({"match", "case"})  # soft keywords: ordinary names to the tokenizer
-_GUARD = '__atoms__.__bound__({0}, "{0}", {1})'
+_GUARD = '__suga__.atoms.__bound__({0}, "{0}", {1})'
 
 
 def _rewrite(name: str) -> str:
-    return f'getattr(__atoms__, "{name}")' if keyword.iskeyword(name) else f"__atoms__.{name}"
+    return (
+        f'getattr(__suga__.atoms, "{name}")'
+        if keyword.iskeyword(name)
+        else f"__suga__.atoms.{name}"
+    )
 
 
 def _can_be_an_atom(name: tokenize.TokenInfo, colon: tokenize.TokenInfo) -> bool:

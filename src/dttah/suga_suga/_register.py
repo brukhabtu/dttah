@@ -1,9 +1,15 @@
-"""Imported by dttah.pth at interpreter startup. Keep this cheap: only `codecs` loads here,
-plus whatever tiny modules the codecs need as builtins.
+"""Imported by dttah.pth at interpreter startup. Keep this cheap: only `codecs` loads here.
 
-Two ways in, same transforms. `# coding: <name>` goes through the codec registered here and
-works for any file. Comment-free mode goes through the loader patch at the bottom and works
-for modules of packages that opted in (see `dttah.suga_suga._auto`).
+Three things are set up, and no plugin is looked for or imported by any of them.
+
+Two ways in for a syntax, same transforms. `# coding: <name>` goes through the codec search
+registered here and works for any file. Comment-free mode goes through the loader patch at the
+bottom and works for modules of packages that opted in (see `dttah.suga_suga._auto`).
+
+One way out for rewritten code: the builtin `__suga__`. Code that has been rewritten runs later
+from cached bytecode, in a process where nothing has looked for plugins, so whatever it reads
+must already be there. `__suga__.<package>` is the module `<package>.__suga__`, imported the
+first time it is read.
 """
 
 import builtins
@@ -13,20 +19,12 @@ import sys
 from encodings import utf_8
 from importlib import _bootstrap_external
 lazy from collections.abc import Buffer  # annotations only; never resolved at runtime
-lazy from types import CodeType
+lazy from types import CodeType, ModuleType
 lazy from typing import Any
 
-lazy from dttah.suga_suga import Codec, _auto
+lazy from dttah.suga_suga import _auto
 
-# The plugins inside dttah. A plugin is a package with a `CODEC` attribute. This list is static: finding
-# plugins by scanning installed packages would cost milliseconds on every interpreter launch.
-# It lives in this module, not one of its own, because each module loaded at startup costs
-# about a tenth of the millisecond all of this is allowed. Order is the order comment-free
-# mode applies the codecs in.
-PLUGINS = ("dttah.atoms",)
-CODECS: dict[str, Codec] = {
-    codec.name: codec for codec in (importlib.import_module(name).CODEC for name in PLUGINS)
-}
+NAMES = "__suga__"  # the builtin, and the module a plugin keeps what its rewritten code reads in
 
 
 def _codec_for(name: str, module_name: str) -> codecs.CodecInfo:
@@ -57,21 +55,56 @@ def _codec_for(name: str, module_name: str) -> codecs.CodecInfo:
 
 def search(name: str) -> codecs.CodecInfo | None:
     key = name.lower().replace("-", "_")
-    # Python asks here only for a name none of its own encodings has, so looking for outside
-    # plugins costs nothing on any ordinary lookup.
-    codec = CODECS.get(key) or _auto.codecs().get(key)
+    # Python asks here only for a name none of its own encodings has, so looking for plugins
+    # costs nothing on any ordinary lookup.
+    codec = _auto.codecs().get(key)
     return _codec_for(key, codec.transform) if codec else None
 
 
 codecs.register(search)
-for _codec in CODECS.values():
-    for _name, _module in _codec.builtins.items():
-        setattr(builtins, _name, importlib.import_module(_module))
+
+
+def _names_of(package: str) -> ModuleType:
+    """Import `<package>.__suga__` and keep it on the builtin; the builtin's `__getattr__`.
+
+    Only the first read of `__suga__.<package>` in a process lands here. After it the module
+    is an ordinary attribute of the builtin.
+
+    Raises:
+        AttributeError: `package` starts with two underscores, or has no `__suga__` module.
+        ModuleNotFoundError: the module is there, and something it imports is not.
+    """
+    if package.startswith("__"):
+        raise AttributeError(package)
+    wanted = f"{package}.{NAMES}"
+    try:
+        module = importlib.import_module(wanted)
+    except ModuleNotFoundError as error:
+        if error.name not in {package, wanted}:
+            raise  # the module is there; something it imports is not
+        raise AttributeError(
+            f"{NAMES}.{package}: there is no module {wanted}. Code rewritten by a suga suga "
+            f"plugin reads what it needs from that module of the plugin's package, so the "
+            f"project that supplies the plugin is not installed here, or the plugin has not "
+            f"got the module",
+            name=package,
+        ) from error
+    setattr(_names, package, module)
+    return module
+
+
+# A module, not an instance of a class written here. On a free-threaded build every read of
+# an ordinary object updates its reference count, and threads reading one shared object queue
+# on it: eight threads each ran 170 times slower than one. Python does not count references
+# to a module that way.
+_names = type(sys)(NAMES, "What code rewritten by suga suga plugins reads: one module per plugin.")
+_names.__getattr__ = _names_of  # type: ignore[method-assign]
+setattr(builtins, NAMES, _names)
 
 
 # Comment-free mode. The import system calls source_to_code only when a module's bytecode is
 # missing or stale, so this never runs on a warm cache, and that first cold compile is also
-# when outside plugins are looked for. The stdlib and dttah itself are never rewritten, and
+# when plugins are looked for. The stdlib and dttah itself are never rewritten, and
 # are ruled out before anything else: deciding whether to rewrite imports both, and rewriting
 # them while they are half-imported would recurse.
 _SKIP = sys.stdlib_module_names | {"dttah"}

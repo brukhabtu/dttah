@@ -7,7 +7,7 @@ requires-python = ">=3.15"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Bruk Habtu", email = "bruk.habtu@gmail.com" }]
-keywords = ["mojo", "jit", "kernels", "simd", "codec", "atoms", "syntax", "experiments"]
+keywords = ["mojo", "jit", "kernels", "simd", "codec", "syntax", "experiments"]
 dependencies = []
 
 [project.optional-dependencies]
@@ -46,23 +46,23 @@ strict = true
 python_version = "3.15"
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "truthy-bool", "redundant-expr"]
-files = ["src", "tests", "tools"]
-mypy_path = "tools"
-# Written in an experiment's syntax; mypy decodes it correctly but cannot know `__atoms__` is a builtin.
-exclude = ["tests/atoms/test_syntax.py"]
+# The plugins in the examples are plain Python and held to the same standard as dttah. What is
+# written in their syntax (the packages that use them, and their tests) is not Python to mypy.
+files = ["src", "tests", "tools", "examples/atoms/atoms", "examples/units/quantities"]
+mypy_path = "tools:examples/atoms:examples/units"
 
 # Pylance and pyright cannot run a source codec, so files written in an experiment's syntax are
 # not Python to them either. `ignore` silences their diagnostics without hiding the files.
 [tool.pyright]
-ignore = ["examples", "tests/atoms/test_syntax.py"]
+ignore = ["examples"]
 
 [tool.ruff]
 target-version = "py315"
 line-length = 100
 preview = true  # DOC* rules are preview-only; explicit-preview-rules keeps every other preview rule off
-# Files written in an experiment's syntax are not Python to ruff.
-extend-exclude = ["examples", "tests/atoms/test_syntax.py"]
-src = ["src", "tools"]
+# Files written in a plugin's syntax are not Python to ruff. The plugins themselves are.
+extend-exclude = ["examples/*/tests", "examples/atoms/orders", "examples/units/sprint"]
+src = ["src", "tools", "examples/atoms", "examples/units"]
 
 
 

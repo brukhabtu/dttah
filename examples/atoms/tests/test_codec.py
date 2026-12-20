@@ -8,61 +8,62 @@ import sys
 
 import pytest
 
-from dttah.atoms._codec import transform
+from atoms import CODEC
+from atoms._codec import transform
 
 ATOMS = [
-    ("x = :ok\n", "x = __atoms__.ok\n"),
-    ("x = (:ok, v)\n", "x = (__atoms__.ok, v)\n"),
-    ("x = [:ok, :err]\n", "x = [__atoms__.ok, __atoms__.err]\n"),
-    ("x = {:ok: 1, 'k': :v}\n", "x = {__atoms__.ok: 1, 'k': __atoms__.v}\n"),
-    ("x = {:a,:b}\n", "x = {__atoms__.a,__atoms__.b}\n"),
-    ("f(a, :ok, key=:v)\n", "f(a, __atoms__.ok, key=__atoms__.v)\n"),
-    ("return :ok\n", "return __atoms__.ok\n"),
-    ("x = 1, :ok\n", "x = 1, __atoms__.ok\n"),
-    ("y = :a if c else :b\n", "y = __atoms__.a if c else __atoms__.b\n"),
+    ("x = :ok\n", "x = __suga__.atoms.ok\n"),
+    ("x = (:ok, v)\n", "x = (__suga__.atoms.ok, v)\n"),
+    ("x = [:ok, :err]\n", "x = [__suga__.atoms.ok, __suga__.atoms.err]\n"),
+    ("x = {:ok: 1, 'k': :v}\n", "x = {__suga__.atoms.ok: 1, 'k': __suga__.atoms.v}\n"),
+    ("x = {:a,:b}\n", "x = {__suga__.atoms.a,__suga__.atoms.b}\n"),
+    ("f(a, :ok, key=:v)\n", "f(a, __suga__.atoms.ok, key=__suga__.atoms.v)\n"),
+    ("return :ok\n", "return __suga__.atoms.ok\n"),
+    ("x = 1, :ok\n", "x = 1, __suga__.atoms.ok\n"),
+    ("y = :a if c else :b\n", "y = __suga__.atoms.a if c else __suga__.atoms.b\n"),
     (
         "if x is :ok and y is not :err: pass\n",
-        "if x is __atoms__.ok and y is not __atoms__.err: pass\n",
+        "if x is __suga__.atoms.ok and y is not __suga__.atoms.err: pass\n",
     ),
-    ("x in [:a]\n", "x in [__atoms__.a]\n"),
-    ("x == :ok or x != :err\n", "x == __atoms__.ok or x != __atoms__.err\n"),
-    ("for s in :a, :b: pass\n", "for s in __atoms__.a, __atoms__.b: pass\n"),
-    ("f = lambda: :ok\n", "f = lambda: __atoms__.ok\n"),
-    ("f = lambda x=:a: x\n", "f = lambda x=__atoms__.a: x\n"),
-    ("d[(:ok)]\n", "d[(__atoms__.ok)]\n"),
-    ("d[f(:ok)]\n", "d[f(__atoms__.ok)]\n"),
-    ("x: object = :ok\n", "x: object = __atoms__.ok\n"),
-    (":ok.__name__\n", "__atoms__.ok.__name__\n"),
-    ("x = :if\n", 'x = getattr(__atoms__, "if")\n'),
-    ("x = (\n    :ok,\n)\n", "x = (\n    __atoms__.ok,\n)\n"),
-    ('f"{(:ok)!r} {x:>10}"\n', 'f"{(__atoms__.ok)!r} {x:>10}"\n'),
-    ("a = 1; :ok\n", "a = 1; __atoms__.ok\n"),
-    ("match :ok:\n    case _: pass\n", "match __atoms__.ok:\n    case _: pass\n"),
-    ("match :ok, v:\n    case _: pass\n", "match __atoms__.ok, v:\n    case _: pass\n"),
-    ("match v, :ok:\n    case _: pass\n", "match v, __atoms__.ok:\n    case _: pass\n"),
-    ("match [:ok, v]:\n    case _: pass\n", "match [__atoms__.ok, v]:\n    case _: pass\n"),
-    ("match v:\n    case :ok: pass\n", "match v:\n    case __atoms__.ok: pass\n"),
+    ("x in [:a]\n", "x in [__suga__.atoms.a]\n"),
+    ("x == :ok or x != :err\n", "x == __suga__.atoms.ok or x != __suga__.atoms.err\n"),
+    ("for s in :a, :b: pass\n", "for s in __suga__.atoms.a, __suga__.atoms.b: pass\n"),
+    ("f = lambda: :ok\n", "f = lambda: __suga__.atoms.ok\n"),
+    ("f = lambda x=:a: x\n", "f = lambda x=__suga__.atoms.a: x\n"),
+    ("d[(:ok)]\n", "d[(__suga__.atoms.ok)]\n"),
+    ("d[f(:ok)]\n", "d[f(__suga__.atoms.ok)]\n"),
+    ("x: object = :ok\n", "x: object = __suga__.atoms.ok\n"),
+    (":ok.__name__\n", "__suga__.atoms.ok.__name__\n"),
+    ("x = :if\n", 'x = getattr(__suga__.atoms, "if")\n'),
+    ("x = (\n    :ok,\n)\n", "x = (\n    __suga__.atoms.ok,\n)\n"),
+    ('f"{(:ok)!r} {x:>10}"\n', 'f"{(__suga__.atoms.ok)!r} {x:>10}"\n'),
+    ("a = 1; :ok\n", "a = 1; __suga__.atoms.ok\n"),
+    ("match :ok:\n    case _: pass\n", "match __suga__.atoms.ok:\n    case _: pass\n"),
+    ("match :ok, v:\n    case _: pass\n", "match __suga__.atoms.ok, v:\n    case _: pass\n"),
+    ("match v, :ok:\n    case _: pass\n", "match v, __suga__.atoms.ok:\n    case _: pass\n"),
+    ("match [:ok, v]:\n    case _: pass\n", "match [__suga__.atoms.ok, v]:\n    case _: pass\n"),
+    ("match v:\n    case :ok: pass\n", "match v:\n    case __suga__.atoms.ok: pass\n"),
     (
         "match v:\n    case :ok | :err: pass\n",
-        "match v:\n    case __atoms__.ok | __atoms__.err: pass\n",
+        "match v:\n    case __suga__.atoms.ok | __suga__.atoms.err: pass\n",
     ),
-    ("match v:\n    case :ok, v: pass\n", "match v:\n    case __atoms__.ok, v: pass\n"),
-    ("match v:\n    case v, :ok: pass\n", "match v:\n    case v, __atoms__.ok: pass\n"),
-    ("match v:\n    case [:ok, v]: pass\n", "match v:\n    case [__atoms__.ok, v]: pass\n"),
-    ("match v:\n    case {'s': :ok}: pass\n", "match v:\n    case {'s': __atoms__.ok}: pass\n"),
+    ("match v:\n    case :ok, v: pass\n", "match v:\n    case __suga__.atoms.ok, v: pass\n"),
+    ("match v:\n    case v, :ok: pass\n", "match v:\n    case v, __suga__.atoms.ok: pass\n"),
+    ("match v:\n    case [:ok, v]: pass\n", "match v:\n    case [__suga__.atoms.ok, v]: pass\n"),
+    ("match v:\n    case {'s': :ok}: pass\n", "match v:\n    case {'s': __suga__.atoms.ok}: pass\n"),
     (
         "match v:\n    case R(status=:ok): pass\n",
-        "match v:\n    case R(status=__atoms__.ok): pass\n",
+        "match v:\n    case R(status=__suga__.atoms.ok): pass\n",
     ),
-    ("match v:\n    case [:ok]: x = 1\n", "match v:\n    case [__atoms__.ok]: x = 1\n"),
+    ("match v:\n    case [:ok]: x = 1\n", "match v:\n    case [__suga__.atoms.ok]: x = 1\n"),
     (
         "match v:\n    # why\n\n    case :ok:\n        pass\n    case v, :err: pass\n",
-        "match v:\n    # why\n\n    case __atoms__.ok:\n        pass\n    case v, __atoms__.err: pass\n",
+        "match v:\n    # why\n\n    case __suga__.atoms.ok:\n        pass\n    case v, __suga__.atoms.err: pass\n",
     ),
-    ("for x in a, :ok: pass\n", "for x in a, __atoms__.ok: pass\n"),
-    ("if x:\n    pass\nelif a, :ok: pass\n", "if x:\n    pass\nelif a, __atoms__.ok: pass\n"),
-    ("for x in a, :ok:\n    pass\n", "for x in a, __atoms__.ok:\n    pass\n"),
-    ("match v:\n    case :err if g: pass\n", "match v:\n    case __atoms__.err if g: pass\n"),
+    ("for x in a, :ok: pass\n", "for x in a, __suga__.atoms.ok: pass\n"),
+    ("if x:\n    pass\nelif a, :ok: pass\n", "if x:\n    pass\nelif a, __suga__.atoms.ok: pass\n"),
+    ("for x in a, :ok:\n    pass\n", "for x in a, __suga__.atoms.ok:\n    pass\n"),
+    ("match v:\n    case :err if g: pass\n", "match v:\n    case __suga__.atoms.err if g: pass\n"),
 ]
 
 # Legal Python with a colon directly before a name. None of it may change.
@@ -122,7 +123,7 @@ PYTHON = [
 ]
 
 
-GUARD = re.compile(r'__atoms__\.__bound__\((\w+), "\1", (?:True|False)\)')
+GUARD = re.compile(r'__suga__\.atoms\.__bound__\((\w+), "\1", (?:True|False)\)')
 
 
 @pytest.mark.parametrize(("src", "want"), ATOMS)
@@ -142,27 +143,27 @@ def test_legal_python_keeps_its_meaning(src: str) -> None:
 @pytest.mark.parametrize(
     ("src", "want"),
     [
-        ("n = 2\na[:n]\n", 'n = 2\na[:__atoms__.__bound__(n, "n", False)]\n'),
-        ("a[:n]\n", 'a[:__atoms__.__bound__(n, "n", False)]\n'),
+        ("n = 2\na[:n]\n", 'n = 2\na[:__suga__.atoms.__bound__(n, "n", False)]\n'),
+        ("a[:n]\n", 'a[:__suga__.atoms.__bound__(n, "n", False)]\n'),
         (
             "ok = 3\nx = :ok\nd[:ok] = 1\n",
-            'ok = 3\nx = __atoms__.ok\nd[:__atoms__.__bound__(ok, "ok", True)] = 1\n',
+            'ok = 3\nx = __suga__.atoms.ok\nd[:__suga__.atoms.__bound__(ok, "ok", True)] = 1\n',
         ),
         (
             "x = :done\nd[:ok] += 1\n",
-            'x = __atoms__.done\nd[:__atoms__.__bound__(ok, "ok", False)] += 1\n',
+            'x = __suga__.atoms.done\nd[:__suga__.atoms.__bound__(ok, "ok", False)] += 1\n',
         ),
         (
             "def f(d, ok):\n    return d[:ok]\n",
-            'def f(d, ok):\n    return d[:__atoms__.__bound__(ok, "ok", False)]\n',
+            'def f(d, ok):\n    return d[:__suga__.atoms.__bound__(ok, "ok", False)]\n',
         ),
-        ("g[x, :ok]\n", 'g[x, :__atoms__.__bound__(ok, "ok", False)]\n'),
+        ("g[x, :ok]\n", 'g[x, :__suga__.atoms.__bound__(ok, "ok", False)]\n'),
         (
             "g[:a, :b]\n",
-            'g[:__atoms__.__bound__(a, "a", False), :__atoms__.__bound__(b, "b", False)]\n',
+            'g[:__suga__.atoms.__bound__(a, "a", False), :__suga__.atoms.__bound__(b, "b", False)]\n',
         ),
-        ("x = 5km\nd[:ok]\n", 'x = 5km\nd[:__atoms__.__bound__(ok, "ok", False)]\n'),
-        ("d[:héllo]\n", 'd[:__atoms__.__bound__(héllo, "héllo", False)]\n'),
+        ("x = 5km\nd[:ok]\n", 'x = 5km\nd[:__suga__.atoms.__bound__(ok, "ok", False)]\n'),
+        ("d[:héllo]\n", 'd[:__suga__.atoms.__bound__(héllo, "héllo", False)]\n'),
     ],
 )
 def test_slice_that_reads_like_an_atom_stays_a_slice_and_is_guarded(src: str, want: str) -> None:
@@ -197,15 +198,26 @@ def test_not_an_atom(src: str) -> None:
     assert transform(src) == src
 
 
+def test_sniff_finds_every_atom_and_passes_code_without_a_colon() -> None:
+    assert all(re.search(CODEC.sniff, src.encode()) for src, _ in ATOMS)
+    assert re.search(CODEC.sniff, b"x = 1\nprint('hello')\n") is None
+
+
+def test_rewritten_code_reads_the_table_through_the_builtin() -> None:
+    from atoms import __suga__ as table
+
+    assert eval(transform("(:ok, :if)")) == (table.ok, getattr(table, "if"))
+
+
 def test_transform_keeps_line_count() -> None:
     src = "# coding: atoms\n\n\ndef f():\n    return :x\n"
     assert transform(src).count("\n") == src.count("\n")
 
 
 def test_identity_survives_copy_and_pickle() -> None:
-    from dttah.atoms import _namespace
+    from atoms import __suga__ as table
 
-    a = _namespace.ok
+    a = table.ok
     assert copy.deepcopy(a) is a
     assert pickle.loads(pickle.dumps(a)) is a
     assert a.__name__ == "ok" and repr(a) == ":ok"
@@ -221,7 +233,7 @@ def test_creating_one_atom_from_many_threads_gives_one_object() -> None:
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from dttah.atoms import _namespace
+    from atoms import __suga__ as table
 
     threads, names = 16, 200
     interval = sys.getswitchinterval()
@@ -234,7 +246,7 @@ def test_creating_one_atom_from_many_threads_gives_one_object() -> None:
                 _: int, attempt: int = attempt, barrier: threading.Barrier = barrier
             ) -> list[int]:
                 barrier.wait()
-                return [id(getattr(_namespace, f"raced_{attempt}_{n}")) for n in range(names)]
+                return [id(getattr(table, f"raced_{attempt}_{n}")) for n in range(names)]
 
             with ThreadPoolExecutor(threads) as pool:
                 got = list(pool.map(grab, range(threads)))
@@ -245,16 +257,17 @@ def test_creating_one_atom_from_many_threads_gives_one_object() -> None:
 
 @pytest.mark.skipif(sys._is_gil_enabled(), reason="atoms are only made immortal without the GIL")
 def test_atoms_are_immortal_on_a_free_threaded_build() -> None:
-    from dttah.atoms import _namespace
+    from atoms import __suga__ as table
 
-    assert sys._is_immortal(_namespace.made_for_the_immortality_test)
+    assert sys._is_immortal(table.made_for_the_immortality_test)
 
 
 @pytest.mark.skipif(not sys._is_gil_enabled(), reason="with the GIL atoms are left as they are")
 def test_atoms_are_ordinary_objects_with_the_gil() -> None:
-    from dttah.atoms import _atom, _namespace
+    from atoms import __suga__ as table
+    from atoms import _atom
 
-    assert not sys._is_immortal(_namespace.made_for_the_immortality_test)
+    assert not sys._is_immortal(table.made_for_the_immortality_test)
     assert _atom._set_immortal is False
 
 
@@ -265,11 +278,11 @@ SHADOWING = ["sentinel", "globals", "getattr", "callable", "vars", "sys", "warni
 
 @pytest.mark.parametrize("name", SHADOWING)
 def test_an_atom_named_after_something_the_code_uses_is_just_an_atom(name: str) -> None:
-    from dttah.atoms import _namespace
+    from atoms import __suga__ as table
 
-    atom = getattr(_namespace, name)
+    atom = getattr(table, name)
     assert (type(atom), repr(atom)) == (sentinel, f":{name}")
     assert pickle.loads(pickle.dumps(atom)) is atom
-    later = getattr(_namespace, f"made_after_{name}")  # creation still works afterwards
+    later = getattr(table, f"made_after_{name}")  # creation still works afterwards
     assert repr(later) == f":made_after_{name}"
-    assert _namespace.__bound__(3, "never_an_atom_name", False) == 3
+    assert table.__bound__(3, "never_an_atom_name", False) == 3

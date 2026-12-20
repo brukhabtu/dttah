@@ -5,7 +5,7 @@ import re
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
-from dttah.atoms import AmbiguousSliceWarning
+from atoms import AmbiguousSliceWarning
 
 failures: list[str] = []
 def check(label: str, got: object, want: object) -> None:
@@ -33,7 +33,7 @@ def warned(run: Callable[[], object]) -> tuple[object, list[str]]:
         warnings.simplefilter("always")
         return run(), [str(w.message).split(" is ")[0] for w in caught if w.category is AmbiguousSliceWarning]
 ok = 1
-getattr(__atoms__, "made_elsewhere")  # as if another module had written this atom
+getattr(__suga__.atoms, "made_elsewhere")  # as if another module had written this atom
 made_elsewhere = 1
 check("slice stays a slice, quietly", warned(lambda: letters[:n]), (["a", "b"], []))
 check("slice named like an atom in this file warns", warned(lambda: letters[:ok]),
@@ -68,8 +68,8 @@ check("atom in lambda", (lambda: :late)().__name__, "late")
 check("keyword name", :if.__name__, "if")
 def shadowed(atoms: object) -> object: return :ok
 check("a variable named atoms does not capture atoms", shadowed("not the namespace"), :ok)
-check("made by name at runtime", getattr(__atoms__, "my-atom"), getattr(__atoms__, "my-atom"))
-check("made by name at runtime is the written atom", getattr(__atoms__, "ok"), :ok)
+check("made by name at runtime", getattr(__suga__.atoms, "my-atom"), getattr(__suga__.atoms, "my-atom"))
+check("made by name at runtime is the written atom", getattr(__suga__.atoms, "ok"), :ok)
 
 # --- match -----------------------------------------------------------------
 @dataclass(frozen=True)
