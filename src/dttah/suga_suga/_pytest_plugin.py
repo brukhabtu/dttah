@@ -18,10 +18,9 @@ than breaking pytest for every environment that has dttah installed.
 
 import functools
 import importlib.util
-import re
 import tomllib
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import CodeType
 from typing import Any
@@ -30,13 +29,12 @@ import pytest
 from _pytest.assertion import rewrite as _pytest_rewrite
 
 from dttah.suga_suga import _auto
-from dttah.suga_suga._register import CODECS
 
 
-def declared_codecs(pyproject: dict[str, Any]) -> tuple[str, ...]:
-    """Return the codecs a parsed pyproject.toml declares entry points for."""
+def declared_codecs(pyproject: dict[str, Any], known: Iterable[str]) -> tuple[str, ...]:
+    """Return those of the `known` codecs a parsed pyproject.toml declares entry points for."""
     groups = pyproject.get("project", {}).get("entry-points", {})
-    return tuple(codec for codec in CODECS if _auto.GROUP_PREFIX + codec in groups)
+    return tuple(codec for codec in known if _auto.GROUP_PREFIX + codec in groups)
 
 
 @functools.cache
@@ -44,7 +42,7 @@ def _codecs_at(rootpath: Path) -> tuple[str, ...]:
     pyproject = rootpath / "pyproject.toml"
     if not pyproject.is_file():
         return ()
-    return declared_codecs(tomllib.loads(pyproject.read_text(encoding="utf-8")))
+    return declared_codecs(tomllib.loads(pyproject.read_text(encoding="utf-8")), _auto.codecs())
 
 
 type _RewriteTest = Callable[[Path, pytest.Config], tuple[Any, CodeType]]
@@ -80,7 +78,7 @@ def _rewrite_test(fn: Path, config: pytest.Config) -> tuple[Any, CodeType]:
     source = fn.read_bytes()
     # Only files of the project under test. pytest also compiles here the modules of every
     # installed plugin, dttah's own among them, and those are not the project's to rewrite.
-    codecs = tuple(c for c in _auto.under(str(fn)) if re.search(CODECS[c].sniff, source))
+    codecs = _auto.matching(_auto.under(str(fn)), source)
     if not codecs:
         return _original(fn, config)
     text = _auto.apply(codecs, source)

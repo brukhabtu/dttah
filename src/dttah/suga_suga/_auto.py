@@ -12,26 +12,133 @@ plugin does that for the project under test, so test files and helpers that belo
 declared package are covered too. Directories are told apart by what they are on disk, not by
 how their path is spelled, so a symlink or a different letter case reaches the same project.
 
-This module is imported only when a file that is about to be compiled matches a codec's sniff,
-so nothing here costs anything at interpreter startup or on a warm bytecode cache.
+Plugins from other projects are found here too. A project names its plugin package in the
+entry-point group `dttah.plugins`:
+
+    [project.entry-points."dttah.plugins"]
+    units = "quantities"
+
+This module is imported only when a file is about to be compiled, so nothing here costs
+anything at interpreter startup or on a warm bytecode cache.
 """
 
 lazy import importlib
 lazy import importlib.metadata
 lazy import importlib.util
 lazy import os
+lazy import re
 lazy import site
 lazy import sys
 lazy import sysconfig
+lazy import threading
 lazy from collections.abc import Collection, Iterable, Iterator, Mapping
 
 from dttah.suga_suga._register import CODECS
+lazy from dttah.suga_suga import Codec
 
 GROUP_PREFIX = "dttah."
+PLUGIN_GROUP = GROUP_PREFIX + "plugins"
 
 type Place = tuple[int, int]  # a directory's device and inode: one value however it is spelled
 
-_declared: dict[str, frozenset[str]] | None = None
+_codecs: dict[str, Codec] | None = None  # every codec: dttah's own, then the ones found
+_declared: dict[str, frozenset[str]] = {}  # codec -> the packages that opted in to it
+_plugin_directories: list[str] = []
+_finding = False
+_lock: threading.RLock | None = None
+
+
+class PluginError(Exception):
+    """A plugin cannot be used, or two of them cannot be used together."""
+
+
+def combined(own: Mapping[str, Codec], found: Iterable[tuple[str, Codec]]) -> dict[str, Codec]:
+    """Return dttah's own codecs followed by those `found`, each with the package it came from.
+
+    Raises:
+        PluginError: a found codec takes a name already in use, or the name that is this
+            mechanism's own entry-point group, or asks for builtins.
+    """
+    registry = dict(own)
+    owner = dict.fromkeys(own, "dttah")
+    for package, codec in found:
+        if codec.name in registry:
+            raise PluginError(
+                f"two plugins are named {codec.name!r}: {owner[codec.name]} and {package}. A "
+                f"name is what a coding line and an entry-point group ask for, so it can mean "
+                f"only one syntax; uninstall one or rename it"
+            )
+        if GROUP_PREFIX + codec.name == PLUGIN_GROUP:
+            raise PluginError(
+                f"{package} names its codec {codec.name!r}, but {PLUGIN_GROUP!r} is the "
+                f"entry-point group plugins are found by; choose another name"
+            )
+        if codec.builtins:
+            raise PluginError(
+                f"{package} asks for the builtins {sorted(codec.builtins)}. Builtins are bound "
+                f"at interpreter startup and a plugin outside dttah is not known then, so a "
+                f"file run from cached bytecode would not find them; have the rewritten code "
+                f"import what it uses"
+            )
+        registry[codec.name] = codec
+        owner[codec.name] = package
+    return registry
+
+
+def clashes(codecs: Iterable[Codec]) -> tuple[tuple[str, str, str], ...]:
+    """Return (claim, codec, codec) for every spelling two of `codecs` both claim."""
+    seen: dict[str, str] = {}
+    found: list[tuple[str, str, str]] = []
+    for codec in codecs:
+        for claim in sorted(codec.claims):
+            if claim in seen:
+                found.append((claim, seen[claim], codec.name))
+            else:
+                seen[claim] = codec.name
+    return tuple(found)
+
+
+def _already_found() -> dict[str, Codec] | None:
+    return _codecs
+
+
+def codecs() -> Mapping[str, Codec]:
+    """Return every codec, looking for plugins from other projects the first time.
+
+    A plugin's modules are compiled while it is being imported here, which asks this function
+    again; that inner call gets dttah's own codecs, since a plugin cannot be written in a
+    syntax that is not found yet.
+    """
+    global _codecs, _finding, _lock
+    if _codecs is not None:
+        return _codecs
+    if _lock is None:
+        _lock = threading.RLock()  # two threads may both make one; both then find the same
+    with _lock:
+        if _finding:
+            return CODECS
+        found = _already_found()  # another thread may have finished while this one waited
+        if found is not None:
+            return found
+        _finding = True
+        try:
+            entry_points = importlib.metadata.entry_points()
+            packages = sorted({ep.value for ep in entry_points.select(group=PLUGIN_GROUP)})
+            plugins = [(package, importlib.import_module(package)) for package in packages]
+            registry = combined(CODECS, ((package, module.CODEC) for package, module in plugins))
+            _plugin_directories.extend(
+                os.path.dirname(module.__file__) for _, module in plugins if module.__file__
+            )
+            _declared.update({
+                name: frozenset(ep.value for ep in entry_points.select(group=GROUP_PREFIX + name))
+                for name in registry
+            })
+            _codecs = registry
+        finally:
+            _finding = False
+    return _codecs
+
+
 _roots: dict[Place, tuple[str, ...]] = {}  # grows: the pytest plugin adds the project under test
 _environment: frozenset[Place] | None = None
 _under: dict[str, tuple[str, ...]] = {}  # the answer for each directory already asked about
@@ -101,6 +208,7 @@ def _environment_places() -> frozenset[Place]:
             *site.getsitepackages(),
             site.getusersitepackages(),
             os.path.dirname(os.path.dirname(__file__)),  # dttah's own, wherever installed
+            *_plugin_directories,  # a plugin is never rewritten, even inside the project
         }
         _environment = frozenset(filter(None, map(_place, directories)))
     return _environment
@@ -110,6 +218,7 @@ def under(path: str) -> tuple[str, ...]:
     """Return the codecs the file at `path` gets from the roots given to `add_root`."""
     if not _roots:
         return ()
+    codecs()  # the plugins' own directories must be known before any answer is kept
     directory = os.path.dirname(path)
     if directory not in _under:
         _under[directory] = codecs_under(_ancestors(path), _roots, _environment_places())
@@ -124,22 +233,43 @@ def add_root(directory: str, codecs: Collection[str]) -> None:
         _under.clear()
 
 
-def apply(codecs: Iterable[str], data: bytes) -> str:
-    """Decode source bytes and run each codec's transform over the text."""
+def apply(names: Iterable[str], data: bytes) -> str:
+    """Decode source bytes and run the transform of each named codec over the text.
+
+    Raises:
+        PluginError: two of the codecs claim the same spelling, so the file has two meanings.
+    """
+    registry = codecs()
+    chosen = [registry[name] for name in names]
+    for claim, first, second in clashes(chosen):
+        raise PluginError(
+            f"the codecs {first!r} and {second!r} both claim {claim!r}, and this file is given "
+            f"both, so {claim!r} would have two meanings. Opt the package in to only one of them"
+        )
     text = importlib.util.decode_source(data)
-    for codec in codecs:
-        text = importlib.import_module(CODECS[codec].transform).transform(text)
+    for codec in chosen:
+        text = importlib.import_module(codec.transform).transform(text)
     return text
+
+
+def matching(names: Iterable[str], data: bytes) -> tuple[str, ...]:
+    """Return those of the named codecs whose sniff finds its syntax in `data`, in order."""
+    registry = codecs()
+    wanted = frozenset(names)
+    return tuple(
+        name for name, codec in registry.items() if name in wanted and re.search(codec.sniff, data)
+    )
 
 
 def rewrite(module: str, path: str, data: bytes) -> bytes | str:
     """Return the source to compile for `module`: transformed if it was opted in."""
-    global _declared  # the environment's entry points, read once per process
-    if _declared is None:
-        entry_points = importlib.metadata.entry_points()
-        _declared = {
-            codec: frozenset(ep.value for ep in entry_points.select(group=GROUP_PREFIX + codec))
-            for codec in CODECS
-        }
-    wanted = {*codecs_for(module, _declared), *under(path)}
-    return apply((codec for codec in CODECS if codec in wanted), data) if wanted else data
+    registry = codecs()
+    package = module.partition(".")[0]
+    wanted = {
+        name
+        for name in (*codecs_for(module, _declared), *under(path))
+        # A plugin is plain Python: rewriting it would import its transform while it loads.
+        if registry[name].transform.partition(".")[0] != package
+    }
+    names = matching(wanted, data) if wanted else ()
+    return apply(names, data) if names else data

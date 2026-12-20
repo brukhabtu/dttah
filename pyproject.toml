@@ -7,7 +7,7 @@ requires-python = ">=3.15"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Bruk Habtu", email = "bruk.habtu@gmail.com" }]
-keywords = ["mojo", "jit", "kernels", "simd", "codec", "atoms", "units", "experiments"]
+keywords = ["mojo", "jit", "kernels", "simd", "codec", "atoms", "syntax", "experiments"]
 dependencies = []
 
 [project.optional-dependencies]
@@ -48,20 +48,20 @@ warn_unreachable = true
 enable_error_code = ["ignore-without-code", "truthy-bool", "redundant-expr"]
 files = ["src", "tests", "tools"]
 mypy_path = "tools"
-# Written in an experiment's syntax; mypy decodes it correctly but cannot know `__atoms__` and `__units__` are builtins.
-exclude = ["tests/atoms/test_syntax.py", "tests/units/test_syntax.py"]
+# Written in an experiment's syntax; mypy decodes it correctly but cannot know `__atoms__` is a builtin.
+exclude = ["tests/atoms/test_syntax.py"]
 
 # Pylance and pyright cannot run a source codec, so files written in an experiment's syntax are
 # not Python to them either. `ignore` silences their diagnostics without hiding the files.
 [tool.pyright]
-ignore = ["examples", "tests/atoms/test_syntax.py", "tests/units/test_syntax.py"]
+ignore = ["examples", "tests/atoms/test_syntax.py"]
 
 [tool.ruff]
 target-version = "py315"
 line-length = 100
 preview = true  # DOC* rules are preview-only; explicit-preview-rules keeps every other preview rule off
 # Files written in an experiment's syntax are not Python to ruff.
-extend-exclude = ["examples", "tests/atoms/test_syntax.py", "tests/units/test_syntax.py"]
+extend-exclude = ["examples", "tests/atoms/test_syntax.py"]
 src = ["src", "tools"]
 
 
