@@ -2,7 +2,7 @@
 
 import math
 
-from dttah.units import Quantity
+from quantities import Quantity
 
 MARATHON = 42.195km
 

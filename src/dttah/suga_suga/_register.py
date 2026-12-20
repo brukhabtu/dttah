@@ -12,19 +12,18 @@ import importlib
 import sys
 from encodings import utf_8
 from importlib import _bootstrap_external
-lazy import re
 lazy from collections.abc import Buffer  # annotations only; never resolved at runtime
 lazy from types import CodeType
 lazy from typing import Any
 
 lazy from dttah.suga_suga import Codec, _auto
 
-# The registry. A plugin is a package with a `CODEC` attribute. The list is static: finding
+# The plugins inside dttah. A plugin is a package with a `CODEC` attribute. This list is static: finding
 # plugins by scanning installed packages would cost milliseconds on every interpreter launch.
 # It lives in this module, not one of its own, because each module loaded at startup costs
 # about a tenth of the millisecond all of this is allowed. Order is the order comment-free
 # mode applies the codecs in.
-PLUGINS = ("dttah.units", "dttah.atoms")
+PLUGINS = ("dttah.atoms",)
 CODECS: dict[str, Codec] = {
     codec.name: codec for codec in (importlib.import_module(name).CODEC for name in PLUGINS)
 }
@@ -58,7 +57,9 @@ def _codec_for(name: str, module_name: str) -> codecs.CodecInfo:
 
 def search(name: str) -> codecs.CodecInfo | None:
     key = name.lower().replace("-", "_")
-    codec = CODECS.get(key)
+    # Python asks here only for a name none of its own encodings has, so looking for outside
+    # plugins costs nothing on any ordinary lookup.
+    codec = CODECS.get(key) or _auto.codecs().get(key)
     return _codec_for(key, codec.transform) if codec else None
 
 
@@ -69,11 +70,10 @@ for _codec in CODECS.values():
 
 
 # Comment-free mode. The import system calls source_to_code only when a module's bytecode is
-# missing or stale, so this never runs on a warm cache; a file no sniff pattern matches costs
-# one regex scan. The stdlib and dttah itself are never rewritten, and are ruled out before
-# anything else: deciding whether to rewrite imports both (`re` included), and rewriting them
-# while they are half-imported would recurse.
-_SNIFF = b"|".join(b"(?:" + codec.sniff + b")" for codec in CODECS.values())
+# missing or stale, so this never runs on a warm cache, and that first cold compile is also
+# when outside plugins are looked for. The stdlib and dttah itself are never rewritten, and
+# are ruled out before anything else: deciding whether to rewrite imports both, and rewriting
+# them while they are half-imported would recurse.
 _SKIP = sys.stdlib_module_names | {"dttah"}
 _compile = _bootstrap_external.SourceFileLoader.source_to_code
 
@@ -81,7 +81,7 @@ _compile = _bootstrap_external.SourceFileLoader.source_to_code
 def _source_to_code(
     self: _bootstrap_external.SourceFileLoader, data: Any, path: Any, *args: Any, **kwargs: Any
 ) -> CodeType:
-    if type(data) is bytes and self.name.partition(".")[0] not in _SKIP and re.search(_SNIFF, data):
+    if type(data) is bytes and self.name.partition(".")[0] not in _SKIP:
         data = _auto.rewrite(self.name, str(path), data)
     return _compile(self, data, path, *args, **kwargs)
 

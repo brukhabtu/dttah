@@ -79,12 +79,16 @@ def test_codecs_under_nested_roots_gives_each_codec_once() -> None:
     [
         ({"project": {"entry-points": {"dttah.atoms": {"demo": "demo"}}}}, ("atoms",)),
         ({"project": {"entry-points": {"dttah.nonesuch": {"demo": "demo"}}}}, ()),
+        (
+            {"project": {"entry-points": {"dttah.units": {"a": "a"}, "dttah.atoms": {"a": "a"}}}},
+            ("atoms", "units"),
+        ),
         ({"project": {"name": "demo"}}, ()),
         ({}, ()),
     ],
 )
 def test_declared_codecs(pyproject: dict[str, object], want: tuple[str, ...]) -> None:
-    assert declared_codecs(pyproject) == want
+    assert declared_codecs(pyproject, ("atoms", "units")) == want
 
 
 def _run(cwd: Path, *args: str, bytecode: bool = False) -> subprocess.CompletedProcess[str]:
@@ -134,18 +138,127 @@ def test_atom_index_in_a_declared_package(tmp_path: Path) -> None:
     assert (result.returncode, result.stdout) == (0, "{:ok: 1}\n"), result.stderr
 
 
-def test_two_codecs_on_one_package(tmp_path: Path) -> None:
-    (tmp_path / "lab").mkdir()
-    (tmp_path / "lab" / "__init__.py").write_text("")
-    (tmp_path / "lab" / "__main__.py").write_text(
-        "laps = {:fast: 400m}\nprint(:pace, 3km / 1500m, 100m / 10s, laps[(:fast)])\n"
-    )
-    meta = tmp_path / "lab-0.dist-info"
+def _dist(root: Path, name: str, entry_points: str) -> None:
+    meta = root / f"{name}-0.dist-info"
     meta.mkdir()
-    (meta / "METADATA").write_text("Metadata-Version: 2.1\nName: lab\nVersion: 0\n")
-    (meta / "entry_points.txt").write_text("[dttah.atoms]\nlab = lab\n\n[dttah.units]\nlab = lab\n")
+    (meta / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: 0\n")
+    (meta / "entry_points.txt").write_text(entry_points)
+
+
+def _plugin(
+    root: Path, package: str, codec: str, *, claims: str = "()", builtins: str = "None"
+) -> None:
+    """Write a project outside dttah that supplies a plugin: `<<codec>>` becomes "CODEC"."""
+    (root / package).mkdir()
+    (root / package / "__init__.py").write_text(
+        "from dttah.suga_suga import Codec\n\n"
+        f'CODEC = Codec("{codec}", transform="{package}._codec", sniff=rb"<<", '
+        f"claims={claims}, builtins={builtins})\n"
+    )
+    (root / package / "_codec.py").write_text(
+        f'def transform(text):\n    return text.replace("<<" + "{codec}>>", repr("{codec}".upper()))\n'
+    )
+    _dist(root, package, f"[dttah.plugins]\n{codec} = {package}\n")
+
+
+def _written_in(root: Path, package: str, source: str, *codecs: str) -> None:
+    """Write a package whose `__main__` is `source`, opted in to `codecs`."""
+    (root / package).mkdir()
+    (root / package / "__init__.py").write_text("")
+    (root / package / "__main__.py").write_text(source)
+    _dist(root, package, "".join(f"[dttah.{codec}]\n{package} = {package}\n\n" for codec in codecs))
+
+
+def test_plugin_from_another_project_by_entry_point(tmp_path: Path) -> None:
+    _plugin(tmp_path, "shouting", "shout")
+    _written_in(tmp_path, "lab", "print(<<shout>>)\n", "shout")
     result = _run(tmp_path, "-m", "lab")
-    assert (result.returncode, result.stdout) == (0, ":pace 2.0 10.0 m/s 400 m\n"), result.stderr
+    assert (result.returncode, result.stdout) == (0, "SHOUT\n"), result.stderr
+
+
+def test_plugin_from_another_project_by_coding_line(tmp_path: Path) -> None:
+    _plugin(tmp_path, "shouting", "shout")
+    (tmp_path / "script.py").write_text("# coding: shout\nprint(<<shout>>)\n")
+    result = _run(tmp_path, "script.py")
+    assert (result.returncode, result.stdout) == (0, "SHOUT\n"), result.stderr
+
+
+def test_plugin_from_another_project_runs_from_cached_bytecode(tmp_path: Path) -> None:
+    _plugin(tmp_path, "shouting", "shout")
+    _written_in(tmp_path, "lab", "import lab.words\n", "shout")
+    (tmp_path / "lab" / "words.py").write_text("print(<<shout>>)\n")
+    for _ in range(2):  # the second run loads lab.words from its .pyc, with no rewrite
+        result = _run(tmp_path, "-m", "lab", bytecode=True)
+        assert (result.returncode, result.stdout) == (0, "SHOUT\n"), result.stderr
+    assert list((tmp_path / "lab" / "__pycache__").glob("words.*.pyc"))
+
+
+def test_a_package_can_use_dttahs_own_plugin_and_an_outside_one(tmp_path: Path) -> None:
+    _plugin(tmp_path, "shouting", "shout")
+    _written_in(tmp_path, "lab", "print({:word: <<shout>>}[(:word)])\n", "atoms", "shout")
+    result = _run(tmp_path, "-m", "lab")
+    assert (result.returncode, result.stdout) == (0, "SHOUT\n"), result.stderr
+
+
+def test_a_package_that_did_not_opt_in_does_not_get_an_outside_plugin(tmp_path: Path) -> None:
+    _plugin(tmp_path, "shouting", "shout")
+    _written_in(tmp_path, "lab", "print(<<shout>>)\n")
+    result = _run(tmp_path, "-m", "lab")
+    assert result.returncode != 0
+    assert "SyntaxError" in result.stderr
+
+
+def test_a_plugin_is_never_rewritten_even_when_opted_in_to_itself(tmp_path: Path) -> None:
+    _plugin(tmp_path, "shouting", "shout")
+    _dist(tmp_path, "selfish", "[dttah.shout]\nshouting = shouting\n")
+    _written_in(tmp_path, "lab", "print(<<shout>>)\n", "shout")
+    result = _run(tmp_path, "-m", "lab")
+    assert (result.returncode, result.stdout) == (0, "SHOUT\n"), result.stderr
+
+
+def test_two_plugins_with_one_name_raise(tmp_path: Path) -> None:
+    _plugin(tmp_path, "shouting", "shout")
+    _plugin(tmp_path, "yelling", "shout")
+    _written_in(tmp_path, "lab", "print(<<shout>>)\n", "shout")
+    result = _run(tmp_path, "-m", "lab")
+    assert result.returncode != 0
+    assert "PluginError: two plugins are named 'shout': shouting and yelling" in result.stderr
+
+
+def test_a_plugin_named_like_one_of_dttahs_own_raises(tmp_path: Path) -> None:
+    _plugin(tmp_path, "imposter", "atoms")
+    _written_in(tmp_path, "lab", "print(:ok)\n", "atoms")
+    result = _run(tmp_path, "-m", "lab")
+    assert result.returncode != 0
+    assert "PluginError: two plugins are named 'atoms': dttah and imposter" in result.stderr
+
+
+def test_an_outside_plugin_asking_for_builtins_raises(tmp_path: Path) -> None:
+    _plugin(tmp_path, "shouting", "shout", builtins='{"__shout__": "shouting"}')
+    _written_in(tmp_path, "lab", "print(<<shout>>)\n", "shout")
+    result = _run(tmp_path, "-m", "lab")
+    assert result.returncode != 0
+    assert "PluginError: shouting asks for the builtins ['__shout__']" in result.stderr
+
+
+def test_two_plugins_claiming_one_suffix_raise_in_a_file_given_both(tmp_path: Path) -> None:
+    _plugin(tmp_path, "metric", "metres", claims='("m", "km")')
+    _plugin(tmp_path, "clock", "minutes", claims='("m", "h")')
+    _written_in(tmp_path, "lab", "print(<<metres>>, <<minutes>>)\n", "metres", "minutes")
+    result = _run(tmp_path, "-m", "lab")
+    assert result.returncode != 0
+    # Named in the order they apply: by the name of the package that supplies each.
+    assert "PluginError: the codecs 'minutes' and 'metres' both claim 'm'" in result.stderr
+
+
+def test_two_plugins_claiming_one_suffix_can_serve_different_packages(tmp_path: Path) -> None:
+    _plugin(tmp_path, "metric", "metres", claims='("m", "km")')
+    _plugin(tmp_path, "clock", "minutes", claims='("m", "h")')
+    _written_in(tmp_path, "track", "print(<<metres>>)\n", "metres")
+    _written_in(tmp_path, "timer", "print(<<minutes>>)\n", "minutes")
+    for package, want in (("track", "METRES\n"), ("timer", "MINUTES\n")):
+        result = _run(tmp_path, "-m", package)
+        assert (result.returncode, result.stdout) == (0, want), result.stderr
 
 
 def test_pytest_files_run_without_a_coding_line(tmp_path: Path) -> None:

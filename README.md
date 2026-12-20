@@ -8,7 +8,7 @@ them anywhere else would be irresponsible.
 |---|---|---|
 | `suga_suga` | the framework for syntactic sugar: rewrites source before Python compiles it | `uv add dttah` |
 | `atoms` | `:name` as an Elixir-style atom; a suga suga plugin | `uv add dttah` |
-| `units` | `100m` and `9.58s` as quantities with dimensions; a suga suga plugin | `uv add dttah` |
+| `units` | `100m` and `9.58s` as quantities with dimensions; a plugin from another project | see `examples/units` |
 | `moji` | compiled Python kernels through the Mojo toolchain | `uv add "dttah[moji]" --prerelease=allow` |
 
 Requires Python 3.15. The plugin adds four skills for writing, tuning, verifying, and generating
@@ -114,47 +114,44 @@ is the point of the package name.
 ## units
 
 ```python
-# coding: units
 distance = 100m
 time = 9.58s
 speed = distance / time          # 10.438413361169102 m/s
 speed / (1km / 1h)               # 37.578..., a plain number: the speed in km/h
 distance + time                  # TypeError: cannot add m and s
+0.7cm == 7mm                     # True: what is written is exact
 ```
 
-A decimal number with a unit name directly after it is a quantity: `100m` rewrites to
-`__units__.__literal__('100', 'm')`, a call, so `3m**2` and `-5m` mean what they look like.
-Multiplying and dividing combine dimensions; adding or comparing mismatched ones raises. A
-result with no dimensions left is a plain number, so dividing by a unit is how to read a
-quantity in that unit.
+dttah knows nothing about units. This syntax, and the quantity library it builds values with,
+live in `examples/units`, a project of its own that supplies a suga suga plugin. It is the
+worked example of a plugin from outside dttah; its README says how the pieces fit.
 
-What you write is exact. A quantity is an integer count on a fixed grid of 1 nm, 1 µg and
-1 ns, a thousand times finer than a mill or lathe positions, and the number in a literal is
-read as the text you typed, never as a float:
+## Plugins from other projects
 
-```python
-0.7cm == 7mm                     # True; as floats it would be False
-0.1mm + 0.2mm == 0.3mm           # True
-repr(0.7cm)                      # '0.007 m'
-reach = 10mm * math.sin(angle)   # trig works: the count is now a float
-reach.nearest(1um)               # back on the grid, exact again; round(reach) snaps to 1 nm
+A project supplies a syntax by naming its plugin package in its `pyproject.toml`:
+
+```toml
+[project.entry-points."dttah.plugins"]
+units = "quantities"                  # quantities/__init__.py exposes CODEC
+
+[project.entry-points."dttah.units"]  # and opts packages in to it, like any codec
+sprint = "sprint"
 ```
 
-Adding, subtracting, comparing and multiplying exact quantities stays exact. Dividing, or
-multiplying by a float, gives a quantity with a float count, as `7 / 2` gives a float. A
-literal finer than the grid, such as `0.0001um`, raises `ValueError` when its line runs.
+Wherever that project is installed, `# coding: units` works too.
 
-Units so far: `m km cm mm um`, `kg g`, `s ms min h`. A number followed by any other name is
-left alone and Python reports its own error. Hex, octal, binary and imaginary literals never
-take a unit: in `0x1cm` the `c` is a hex digit. No unit is spelled like a keyword, so legal
-Python such as `1if x else 2` is never rewritten; that rules out `in` for inches. Compound
-units are arithmetic, not syntax: write `10m / 1s`, not `10m/s`.
-
-The syntax and the library are separate modules. `dttah.units._codec` only rewrites text and
-knows the unit names. `dttah.units._quantity` is the quantity type, and works from plain
-Python with no codec: `from dttah.units import UNITS, literal`.
-
-Dimensions are checked when the code runs, not by mypy.
+- **Found late.** Plugins are looked for the first time a process compiles a module that has
+  no cached bytecode, never at interpreter startup. That first compile costs about 12 ms.
+- **No builtins.** dttah's own plugins read from a builtin bound at startup. An outside plugin
+  is not known then, so a file run from cached bytecode would not find one. Its rewritten code
+  imports what it uses instead, and a plugin that asks for builtins raises `PluginError`.
+- **One name, one syntax.** Two plugins with the same name raise `PluginError`.
+- **One suffix, one meaning.** A plugin lists the spellings it takes for itself in
+  `Codec(claims=...)`; for units, each suffix. A file given two codecs that claim the same one
+  raises `PluginError`. Two such plugins can still serve different packages.
+- **A plugin is plain Python.** Its own package is never rewritten.
+- **Stale bytecode.** Bytecode is cached on the source file alone. After changing a plugin's
+  rewrite, delete the `__pycache__` of the files written in it.
 
 ## moji
 
@@ -187,15 +184,12 @@ contracts, and the config-to-source-to-native generator pattern.
 .claude-plugin/     plugin manifest and the marketplace catalog (source ".")
 skills/             the moji skills
 src/dttah.pth       registers the codecs at interpreter startup
-src/dttah/suga_suga/  the framework atoms and units plug into: __init__.py (the Codec a plugin
+src/dttah/suga_suga/  the framework plugins plug into: __init__.py (the Codec a plugin
                     supplies), _register.py (the plugin list, coding-line codecs and the loader
                     patch, at startup), _auto.py and _pytest_plugin.py (comment-free mode),
                     _splice.py (token-position edits)
 src/dttah/atoms/    the atoms plugin: _namespace.py (the builtin, a table of atoms and
                     nothing else), _atom.py (how atoms are made), _codec.py (the rewrite)
-src/dttah/units/    the units plugin: _quantity.py (the library: the type, the unit table,
-                    exact literals), _codec.py (the syntax: the rewrite), _namespace.py (the
-                    builtin the rewritten code reaches the library through)
 src/dttah/moji/     the moji experiment: _jit.py (the library), serializer.py
 src/dttah/          py.typed
 examples/<exp>/     a small project of its own per experiment, opted in from its pyproject.toml
@@ -253,7 +247,8 @@ cd examples/units && uv run python -m sprint && uv run pytest
 ## Adding a suga suga plugin
 
 `dttah.suga_suga` knows nothing about any one syntax. A plugin is a package that tells it four
-things, and `dttah.atoms` and `dttah.units` are the two there are.
+things. `dttah.atoms` is the one inside dttah; this section is about adding another there.
+For a plugin in a project of your own, see "Plugins from other projects" above.
 
 1. `src/dttah/<name>/_codec.py` exposing `transform(text: str) -> str`. Tokenize to find the
    syntax, then rewrite those spans with `dttah.suga_suga.splice`. Never insert or remove
@@ -294,11 +289,11 @@ New code is held at zero under ruff and mypy strict. The moji library predates t
 standard; its remaining findings are frozen in `tools/ratchet.json`, and the ratchet fails
 on any increase. Lower a number by fixing findings, then `uv run tools/ratchet.py --update`.
 
-Test layers: `tests/atoms/test_codec.py`, `tests/units/test_codec.py` (the syntax), `tests/units/test_quantity.py` (the library) and `tests/test_ratchet.py` are unit tests of pure functions;
+Test layers: `tests/atoms/test_codec.py` and `tests/test_ratchet.py` are unit tests of pure functions;
 `tests/test_suga_suga.py` checks each plugin against the framework's contract. `tests/test_auto.py` has unit tests for comment-free mode's decisions plus functional tests that
-run a fresh interpreter over a throwaway project;
-`tests/atoms/test_syntax.py` and `tests/units/test_syntax.py` are functional tests written in the
-experiment's own syntax and are excluded from ruff and mypy for that reason; `tests/moji/test_toolchain.py` is an adapter test
+run a fresh interpreter over a throwaway project, including throwaway plugins from outside dttah;
+`tests/atoms/test_syntax.py` is a functional test written in the
+experiment's own syntax and is excluded from ruff and mypy for that reason; `tests/moji/test_toolchain.py` is an adapter test
 against the real Mojo toolchain and skips without it. moji's conformance suite lives with its
 benchmarks outside this repo for now.
 

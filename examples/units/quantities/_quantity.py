@@ -1,6 +1,6 @@
 """Quantities: a count on a fixed grid with its dimensions attached, checked when used.
 
-This is the library. It knows nothing about source code: `dttah.units._codec` is the syntax,
+This is the library. It knows nothing about source code: `quantities._codec` is the syntax,
 and all it asks of this module is the unit names and `literal`.
 
 A quantity is a count of grid units: nanometres, micrograms and nanoseconds, a thousand times

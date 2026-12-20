@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from dttah.units import UNITS, DimensionError, Quantity, literal
+from quantities import UNITS, DimensionError, Quantity, literal
 
 M, S, KG, MM, UM = UNITS["m"], UNITS["s"], UNITS["kg"], UNITS["mm"], UNITS["um"]
 
