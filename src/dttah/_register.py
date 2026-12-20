@@ -1,13 +1,24 @@
 """Imported by dttah.pth at interpreter startup. Keep this cheap: only `codecs` loads here,
-plus whatever tiny modules the codecs need as builtins."""
+plus whatever tiny modules the codecs need as builtins.
+
+Two ways in, same transforms. `# coding: <name>` goes through the codec registered here and
+works for any file. Comment-free mode goes through the loader patch at the bottom and works
+for modules of packages that opted in (see `dttah._auto`).
+"""
 
 import builtins
 import codecs
 import importlib
+import sys
 from encodings import utf_8
+from importlib import _bootstrap_external
+lazy import re
 lazy from collections.abc import Buffer  # annotations only; never resolved at runtime
+lazy from types import CodeType
+lazy from typing import Any
 
 from dttah._codecs import CODECS
+lazy from dttah import _auto
 
 
 def _codec_for(name: str, module_name: str) -> codecs.CodecInfo:
@@ -22,7 +33,7 @@ def _codec_for(name: str, module_name: str) -> codecs.CodecInfo:
             return decode(input, errors) if final else ("", 0)
 
     class StreamReader(codecs.StreamReader):
-        def decode(self, input: bytes, errors: str = "strict") -> tuple[str, int]:
+        def decode(self, input: Buffer, errors: str = "strict") -> tuple[str, int]:
             return decode(input, errors)
 
     return codecs.CodecInfo(
@@ -43,6 +54,27 @@ def search(name: str) -> codecs.CodecInfo | None:
 
 
 codecs.register(search)
-for _, _builtins in CODECS.values():
-    for _name, _module in _builtins.items():
+for _codec in CODECS.values():
+    for _name, _module in _codec[1].items():
         setattr(builtins, _name, importlib.import_module(_module))
+
+
+# Comment-free mode. The import system calls source_to_code only when a module's bytecode is
+# missing or stale, so this never runs on a warm cache; a file no sniff pattern matches costs
+# one regex scan. The stdlib and dttah itself are never rewritten, and are ruled out before
+# anything else: deciding whether to rewrite imports both (`re` included), and rewriting them
+# while they are half-imported would recurse.
+_SNIFF = b"|".join(b"(?:" + codec[2] + b")" for codec in CODECS.values())
+_SKIP = sys.stdlib_module_names | {"dttah"}
+_compile = _bootstrap_external.SourceFileLoader.source_to_code
+
+
+def _source_to_code(
+    self: _bootstrap_external.SourceFileLoader, data: Any, path: Any, *args: Any, **kwargs: Any
+) -> CodeType:
+    if type(data) is bytes and self.name.partition(".")[0] not in _SKIP and re.search(_SNIFF, data):
+        data = _auto.rewrite(self.name, str(path), data)
+    return _compile(self, data, path, *args, **kwargs)
+
+
+_bootstrap_external.SourceFileLoader.source_to_code = _source_to_code  # type: ignore[method-assign, assignment]

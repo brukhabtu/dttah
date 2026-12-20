@@ -1,19 +1,16 @@
-"""Constants whose value is their own name, like Elixir atoms, backed by the 3.15 `sentinel`.
+"""The `__atoms__` builtin: a table of atoms, and nothing else.
 
-`atoms.ok is atoms.ok`, `repr(atoms.ok) == "$ok"`, and identity survives copy, pickle, and
-process boundaries. First access to a name creates it and binds it as a module global, so
-every later access is a plain, specialized attribute load.
+`__atoms__.ok is __atoms__.ok`, `repr(__atoms__.ok) == ":ok"`, and identity survives copy,
+pickle, and process boundaries. Atoms are constants whose value is their own name, like Elixir
+atoms, backed by the 3.15 `sentinel`.
+
+Every global of this module that does not start with two underscores is an atom, bound here on
+first access. So nothing else may be bound here: an ordinary import or helper would become the
+value of the atom with its name. The code is `dttah.atoms._atom`; only its two entry points are
+brought in, under dunder names.
 """
 
+from dttah.atoms._atom import bound as __bound__  # called by rewritten code
+from dttah.atoms._atom import make as __getattr__  # called by Python for a name not yet here
 
-def __getattr__(name: str) -> sentinel:
-    """Create the atom on first access and bind it as a module global.
-
-    Raises:
-        AttributeError: for dunder names, so introspection tools see a normal module.
-    """
-    if name.startswith("__"):
-        raise AttributeError(name)
-    atom = sentinel(name, repr=f"${name}")
-    globals()[name] = atom
-    return atom
+__all__ = ["__bound__", "__getattr__"]
