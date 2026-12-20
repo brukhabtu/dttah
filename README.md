@@ -195,7 +195,7 @@ src/dttah/moji/     the moji experiment: _jit.py (the library), serializer.py
 src/dttah/          shared: _codecs.py (registry), _register.py (startup), _auto.py and
                     _pytest_plugin.py (comment-free mode), _splice.py (token-position edits
                     shared by the codecs), py.typed
-examples/<exp>/     files written in an experiment's syntax
+examples/<exp>/     a small project of its own per experiment, opted in from its pyproject.toml
 tests/<exp>/        one directory per experiment; shared tools tested at the top level
 tools/              ratchet.py, ratchet.json
 ```
@@ -235,6 +235,17 @@ Bytecode is cached on the source's mtime, not on the declaration or the dttah ve
 an entry point needs nothing, because a file that did not compile has no bytecode. Removing
 one, or upgrading to a dttah whose codec rewrites differently, leaves the old bytecode in use
 until the file changes; clear `__pycache__` to force it.
+
+## Examples
+
+Each directory under `examples/` is a small project of its own: a package, its tests and a
+`pyproject.toml` that depends on dttah and opts in with one entry point. No file in them has a
+`# coding:` line, so they double as a working copy of the setup described above.
+
+```sh
+cd examples/atoms && uv run python -m orders && uv run pytest
+cd examples/units && uv run python -m sprint && uv run pytest
+```
 
 ## Adding a codec experiment
 
