@@ -7,6 +7,17 @@ and exact literals. It needs no codec, and is what this package exports. The syn
 through.
 """
 
+from dttah.suga_suga import Codec
 lazy from dttah.units._quantity import UNITS, DimensionError, Quantity, literal
 
-__all__ = ["UNITS", "DimensionError", "Quantity", "literal"]
+__all__ = ["CODEC", "UNITS", "DimensionError", "Quantity", "literal"]
+
+# A plugin of `dttah.suga_suga`: this is everything the framework is told about units. The
+# sniff spells the unit names out, because reading them from the library would import it at
+# interpreter startup; a test checks it covers every unit.
+CODEC = Codec(
+    "units",
+    transform="dttah.units._codec",
+    sniff=rb"[0-9.](?:km|cm|mm|um|ms|min|kg|m|s|h|g)\b",
+    builtins={"__units__": "dttah.units._namespace"},
+)

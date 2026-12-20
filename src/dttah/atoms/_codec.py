@@ -46,7 +46,7 @@ lazy import keyword
 lazy import tokenize
 lazy from collections.abc import Sequence
 
-lazy from dttah._splice import splice
+lazy from dttah.suga_suga._splice import splice
 
 SIGIL = ":"
 

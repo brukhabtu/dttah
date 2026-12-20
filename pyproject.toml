@@ -21,7 +21,7 @@ Repository = "https://github.com/brukhabtu/dttah"
 
 # Comment-free mode for test files: pytest compiles those itself, so it needs its own hook.
 [project.entry-points.pytest11]
-dttah = "dttah._pytest_plugin"
+dttah = "dttah.suga_suga._pytest_plugin"
 
 [build-system]
 requires = ["hatchling"]

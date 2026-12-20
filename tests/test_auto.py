@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from dttah._auto import codecs_for, codecs_under
-from dttah._pytest_plugin import declared_codecs
+from dttah.suga_suga._auto import codecs_for, codecs_under
+from dttah.suga_suga._pytest_plugin import declared_codecs
 
 DECLARED = {"atoms": frozenset({"demo", "ns.inner"})}
 

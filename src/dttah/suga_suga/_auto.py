@@ -25,7 +25,7 @@ lazy import sys
 lazy import sysconfig
 lazy from collections.abc import Collection, Iterable, Iterator, Mapping
 
-from dttah._codecs import CODECS
+from dttah.suga_suga._register import CODECS
 
 GROUP_PREFIX = "dttah."
 
@@ -100,7 +100,7 @@ def _environment_places() -> frozenset[Place]:
             *(paths[key] for key in ("stdlib", "platstdlib", "purelib", "platlib")),
             *site.getsitepackages(),
             site.getusersitepackages(),
-            os.path.dirname(__file__),  # dttah's own modules, wherever it is installed from
+            os.path.dirname(os.path.dirname(__file__)),  # dttah's own, wherever installed
         }
         _environment = frozenset(filter(None, map(_place, directories)))
     return _environment
@@ -128,7 +128,7 @@ def apply(codecs: Iterable[str], data: bytes) -> str:
     """Decode source bytes and run each codec's transform over the text."""
     text = importlib.util.decode_source(data)
     for codec in codecs:
-        text = importlib.import_module(CODECS[codec][0]).transform(text)
+        text = importlib.import_module(CODECS[codec].transform).transform(text)
     return text
 
 

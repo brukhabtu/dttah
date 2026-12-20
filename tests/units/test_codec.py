@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from dttah._codecs import CODECS
+from dttah.suga_suga import CODECS
 from dttah.units._codec import transform
 from dttah.units._quantity import UNITS
 
@@ -49,5 +49,5 @@ def test_no_unit_is_a_keyword(name: str) -> None:
 
 @pytest.mark.parametrize("name", UNITS)
 def test_sniff_matches_every_unit(name: str) -> None:
-    assert re.search(CODECS["units"][2], f"x = 1{name}\n".encode())
-    assert re.search(CODECS["units"][2], f"x = 1.{name}\n".encode())
+    assert re.search(CODECS["units"].sniff, f"x = 1{name}\n".encode())
+    assert re.search(CODECS["units"].sniff, f"x = 1.{name}\n".encode())

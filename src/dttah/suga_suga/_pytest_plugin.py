@@ -4,12 +4,12 @@ The codecs come from the project's own pyproject.toml at pytest's rootdir: whate
 `dttah.<codec>` entry-point groups it declares. Two routes need them.
 
 pytest compiles test files and conftest.py itself, in its assertion rewriter, and never asks
-the import system's loader, so the loader patch in `dttah._register` cannot reach them. This
+the import system's loader, so the loader patch in `dttah.suga_suga._register` cannot reach them. This
 wraps the one function where pytest parses such a file and runs the codecs first; pytest still
 rewrites the asserts.
 
 Everything else a test imports does go through the loader, but a helper module next to the
-tests belongs to no declared package. So the rootdir is registered with `dttah._auto` before
+tests belongs to no declared package. So the rootdir is registered with `dttah.suga_suga._auto` before
 the first conftest.py loads.
 
 `_rewrite_test` is private to pytest. If a release moves it, this warns and steps aside rather
@@ -29,8 +29,8 @@ from typing import Any
 import pytest
 from _pytest.assertion import rewrite as _pytest_rewrite
 
-from dttah import _auto
-from dttah._codecs import CODECS
+from dttah.suga_suga import _auto
+from dttah.suga_suga._register import CODECS
 
 
 def declared_codecs(pyproject: dict[str, Any]) -> tuple[str, ...]:
@@ -80,7 +80,7 @@ def _rewrite_test(fn: Path, config: pytest.Config) -> tuple[Any, CodeType]:
     source = fn.read_bytes()
     # Only files of the project under test. pytest also compiles here the modules of every
     # installed plugin, dttah's own among them, and those are not the project's to rewrite.
-    codecs = tuple(c for c in _auto.under(str(fn)) if re.search(CODECS[c][2], source))
+    codecs = tuple(c for c in _auto.under(str(fn)) if re.search(CODECS[c].sniff, source))
     if not codecs:
         return _original(fn, config)
     text = _auto.apply(codecs, source)
