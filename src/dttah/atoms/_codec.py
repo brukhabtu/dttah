@@ -21,12 +21,16 @@ where plain Python allows no colon at all, so legal Python is not rewritten. Pyt
 of a colon in a value position are each ruled out below: a lambda's colon, `else:` and friends,
 and the colon that ends a block header after a trailing comma (`for x in a,:`).
 
-`match` and `case` are ordinary names to the tokenizer. A line that starts with either and a
-space is read as a match statement, so `match :ok:`, `case :ok:` and `case [:ok, v]:` work;
-`case:x` and `match[...]` are left as variables with those names. The known gaps: a variable
-named `match` or `case` written with that space (`case [:n] = x`, `match :int = 1`), and a
-one-line block whose body follows a trailing-comma header with no space and itself contains a
-colon (`for x in a,:y: int = 1`).
+`match` and `case` are ordinary names to the tokenizer, but which lines are match statements
+is known exactly: a line starting with `match` is one when it ends in a colon and the block
+under it starts with `case`, and a line starting with `case` is a clause when it stands
+directly in such a block. So `match :ok:`, `case :ok:` and `case [:ok, v]:` work, and a
+variable named `match` or `case` is left alone however it is spaced.
+
+One shape has two readings: a one-line block whose header ends in a comma, with another colon
+later on the line. `for x in a,:y: int = 1` is legal Python (the body annotates `y`), and
+`for x in a, :y: pass` can only be the atom. There the line is given to Python's parser, and
+it is an atom only if the line is not legal Python as written.
 
 The rewritten code reads atoms from a builtin named `__atoms__` rather than `atoms`, so a
 variable, parameter or import called `atoms` cannot stand in for it. A name starting with two
@@ -36,6 +40,7 @@ Every import is lazy so interpreter startup stays within a millisecond of a bare
 `__atoms__` builtin itself is bound by the registry at startup.
 """
 
+lazy import ast
 lazy import io
 lazy import keyword
 lazy import tokenize
@@ -92,11 +97,72 @@ def _ends_a_value(tok: tokenize.TokenInfo | None) -> bool:
     }
 
 
-def _opens_match_clause(
-    tok: tokenize.TokenInfo | None, first: tokenize.TokenInfo | None, nxt: tokenize.TokenInfo
+_NOT_CODE = frozenset({tokenize.NL, tokenize.COMMENT})
+
+
+def _is_match_statement(toks: Sequence[tokenize.TokenInfo], at: int) -> bool:
+    """Say whether the line starting with the name `match` at `toks[at]` is a match statement.
+
+    It is exactly when the line ends in a colon and the block under it starts with `case`:
+    nothing else that starts with the name `match` can be followed by an indented block.
+    """
+    last = None
+    for end in range(at, len(toks)):
+        if toks[end].type == tokenize.NEWLINE:
+            break
+        if toks[end].type not in _NOT_CODE:
+            last = toks[end]
+    else:
+        return False
+    if last is None or last.type != tokenize.OP or last.string != ":":
+        return False
+    block = [tok for tok in toks[end + 1 : end + 64] if tok.type not in _NOT_CODE][:2]
+    return (
+        len(block) == 2
+        and block[0].type == tokenize.INDENT
+        and (block[1].type, block[1].string) == (tokenize.NAME, "case")
+    )
+
+
+_NEEDS_BEFORE_IT = {
+    "elif": "if _: pass\n",
+    "else": "if _: pass\n",
+    "except": "try: pass\n",
+    "finally": "try: pass\n",
+}
+
+
+def _is_python(
+    toks: Sequence[tokenize.TokenInfo],
+    at: int,
+    first: tokenize.TokenInfo,
+    lines: Sequence[str],
+    clause: bool,
 ) -> bool:
-    """Say whether `tok` is a line-leading `match` or `case` with a space before the next token."""
-    return tok is not None and tok is first and tok.string in _MATCH_WORDS and tok.end != nxt.start
+    """Say whether the logical line from `first` through `toks[at]` is legal Python as written.
+
+    Asked only where the tokens allow two readings, and Python's own parser is the one
+    authority on which lines are legal. The line is parsed alone, after the least that lets
+    its first word stand: a `case` clause goes in a match block, an `else` after an `if`.
+    """
+    end = next((tok for tok in toks[at:] if tok.type == tokenize.NEWLINE), None)
+    if end is None:
+        return False
+    (row, col), (end_row, end_col) = first.start, end.start
+    if row == end_row:
+        source = lines[row - 1][col:end_col]
+    else:
+        source = "".join((
+            lines[row - 1][col:],
+            *lines[row : end_row - 1],
+            lines[end_row - 1][:end_col],
+        ))
+    before = "match _:\n " if clause else _NEEDS_BEFORE_IT.get(first.string, "")
+    try:
+        ast.parse(before + source)
+    except SyntaxError, ValueError:
+        return False
+    return True
 
 
 def _header_colon_follows(toks: Sequence[tokenize.TokenInfo], start: int) -> bool:
@@ -121,28 +187,39 @@ def _wants_a_value(
     prev: tokenize.TokenInfo | None,
     first: tokenize.TokenInfo | None,
     top_level: bool,
+    clause: bool,
+    lines: Sequence[str],
 ) -> bool:
-    """Say whether Python expects a value where the colon `toks[at]` stands."""
+    """Say whether Python expects a value where the colon `toks[at]` stands.
+
+    `clause` says the line is a match statement or one of its case clauses.
+    """
     if prev is None:
         return True
     if prev.type == tokenize.NAME:
         if prev.string == "else":
             return prev is not first  # `a if c else :ok`, not the statement `else:ok`
         if prev.string in _MATCH_WORDS:
-            return _opens_match_clause(prev, first, toks[at])
+            return clause and prev is first
         return prev.string in _BEFORE_A_VALUE
     if prev.type != tokenize.OP or prev.string in _CLOSE or prev.string in {"...", "."}:
         return False
     if prev.string == "," and top_level and first is not None and first.string in _BLOCK_OPENERS:
         # `for x in a,:pass` ends its header here; `case v, :ok:` has the header colon later.
-        return _header_colon_follows(toks, at + 2)
+        # With a later colon both can be meant (`for x in a,:y: int = 1` is an annotated
+        # body), so the line is an atom only if it is not legal Python as it stands.
+        return _header_colon_follows(toks, at + 2) and not _is_python(
+            toks, at, first, lines, clause
+        )
     return True
 
 
 type _Atom = tuple[tokenize.TokenInfo, tokenize.TokenInfo]  # the colon and the name after it
 
 
-def _scan(toks: Sequence[tokenize.TokenInfo]) -> tuple[list[_Atom], list[_Atom]]:
+def _scan(
+    toks: Sequence[tokenize.TokenInfo], lines: Sequence[str]
+) -> tuple[list[_Atom], list[_Atom]]:
     """Return the atoms, and the `:name` slices an atom lookup could be mistaken for."""
     atoms: list[_Atom] = []
     slices: list[_Atom] = []
@@ -151,6 +228,10 @@ def _scan(toks: Sequence[tokenize.TokenInfo]) -> tuple[list[_Atom], list[_Atom]]
     prev: tokenize.TokenInfo | None = None  # last significant token on this logical line
     in_string = 0  # f-strings and t-strings open, counting nested ones
     first: tokenize.TokenInfo | None = None  # first token of this logical line
+    blocks: list[bool] = []  # one per indented block open: is it the body of a match?
+    match_opens = False  # the line just read is a match statement; its block comes next
+    statement_start = True  # the next token starts a line, not just what follows a `;`
+    clause = False  # this line is a match statement or one of its case clauses
     for at, tok in enumerate(toks):
         if tok.type in {tokenize.NL, tokenize.COMMENT}:
             continue
@@ -161,18 +242,29 @@ def _scan(toks: Sequence[tokenize.TokenInfo]) -> tuple[list[_Atom], list[_Atom]]
         if tok.type in {tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT} or (
             tok.type == tokenize.OP and tok.string == ";"
         ):
+            if tok.type == tokenize.INDENT:
+                blocks.append(match_opens)
+                match_opens = False
+            elif tok.type == tokenize.DEDENT and blocks:
+                blocks.pop()
+            statement_start = tok.type != tokenize.OP
             prev = first = None
             continue
-        first = first or tok
+        if first is None:
+            first = tok
+            # `match` and `case` are ordinary names to the tokenizer. What makes them a
+            # statement is where they stand, and that is known exactly.
+            match_opens = (
+                statement_start and tok.string == "match" and _is_match_statement(toks, at)
+            )
+            clause = match_opens or (
+                statement_start and tok.string == "case" and bool(blocks) and blocks[-1]
+            )
         frame = frames[-1]
         if tok.type == tokenize.NAME and tok.string == "lambda":
             frame[1] += 1
         elif tok.type == tokenize.OP and tok.string in _OPEN:
-            subscript = (
-                tok.string == "["
-                and _ends_a_value(prev)
-                and not _opens_match_clause(prev, first, tok)
-            )
+            subscript = tok.string == "[" and _ends_a_value(prev) and not (clause and prev is first)
             frames.append([subscript, 0])
         elif tok.type == tokenize.OP and tok.string in _CLOSE:
             if len(frames) > 1:
@@ -182,7 +274,7 @@ def _scan(toks: Sequence[tokenize.TokenInfo]) -> tuple[list[_Atom], list[_Atom]]
             atom = (
                 _can_be_an_atom(name, tok)
                 and not frame[0]
-                and _wants_a_value(toks, at, prev, first, top_level=len(frames) == 1)
+                and _wants_a_value(toks, at, prev, first, len(frames) == 1, clause, lines)
             )
             if frame[1] and not (atom and prev is not None and prev.string != ","):
                 frame[1] -= 1  # this colon is the lambda's own: `lambda:x`, `lambda a,:a`
@@ -207,10 +299,11 @@ def transform(text: str) -> str:
     if SIGIL not in text:
         return text
     try:
-        toks = tuple(tokenize.generate_tokens(io.StringIO(text).readline))
+        lines = io.StringIO(text).readlines()
+        toks = tuple(tokenize.generate_tokens(iter(lines).__next__))
     except tokenize.TokenError, SyntaxError:
         return text  # not tokenizable: hand it back untouched so Python reports the real error
-    atoms, slices = _scan(toks)
+    atoms, slices = _scan(toks, lines)
     as_atom = {name.string for _, name in atoms}
     return splice(
         text,
