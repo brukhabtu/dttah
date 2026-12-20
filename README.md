@@ -76,10 +76,16 @@ write [None:ok]
 warning into an error. With no variable `ok` at all, `d[:ok]` is Python's ordinary `NameError`.
 The guard costs one function call per `:name` slice in a file that goes through the codec.
 
-A line that starts with `match` or `case` and a space is read as a match statement. Three
-contrived shapes of legal Python are misread: a variable named `match` or `case` written with
-that space (`case [:n] = x`, `match :int = 1`), and a one-line block whose body follows a
-trailing-comma header with no space and itself contains a colon (`for x in a,:y: int = 1`).
+Which lines are match statements is known exactly: a line starting with `match` is one when
+it ends in a colon and the block under it starts with `case`, and a `case` line is a clause
+when it stands directly in that block. A variable named `match` or `case` is left alone.
+
+No shape of legal Python is known to be misread. One shape has two readings: a one-line block
+whose header ends in a comma, with another colon later on the line. That line goes to Python's
+parser and is an atom only if it is not legal Python as written. So `for x in a, :ok: pass`
+uses the atom, and `for x in a,:y: int = 1` keeps Python's meaning (the body annotates `y`).
+The cost falls on atoms: `for x in a, :y: z = 1` is legal Python too, so there the atom needs
+parentheses, `for x in a, (:y): z = 1`.
 `tests/atoms/test_codec.py` holds the list of legal Python the codec is checked to leave alone.
 
 Atoms and names do not collide. `__atoms__` is a builtin with a name nobody else uses, so a
@@ -211,7 +217,11 @@ re-sync after changing the entry points). Under pytest, test files and `conftest
 codecs the project at pytest's rootdir declares, and assertion rewriting still applies.
 
 Under pytest the same goes for anything else in the project a test imports, such as a helper
-module next to the tests, whether or not the project is installed.
+module next to the tests, whether or not the project is installed. "In the project" means
+under pytest's rootdir, however the path is spelled: through a symlink, in another letter case,
+or with the project inside the interpreter's prefix. Installed code is never rewritten this
+way, including an environment such as `.venv` that sits inside the project and the modules of
+pytest plugins.
 
 Both routes run the same transform and can be mixed. The coding line is still the only way for
 a file run as `python file.py`, and for a standalone script that belongs to no project.

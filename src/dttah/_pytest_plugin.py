@@ -78,7 +78,9 @@ class _Transformed:
 def _rewrite_test(fn: Path, config: pytest.Config) -> tuple[Any, CodeType]:
     assert _original is not None
     source = fn.read_bytes()
-    codecs = tuple(c for c in _codecs_at(config.rootpath) if re.search(CODECS[c][2], source))
+    # Only files of the project under test. pytest also compiles here the modules of every
+    # installed plugin, dttah's own among them, and those are not the project's to rewrite.
+    codecs = tuple(c for c in _auto.under(str(fn)) if re.search(CODECS[c][2], source))
     if not codecs:
         return _original(fn, config)
     text = _auto.apply(codecs, source)
