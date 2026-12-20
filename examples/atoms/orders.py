@@ -14,19 +14,19 @@ class Order:
 
 def classify(order, now):
     if order.total > LIMIT and not order.trusted:
-        return $review
+        return :review
     if now > order.expires_at:
-        return $expired
-    return $approved
+        return :expired
+    return :approved
 
 
 def describe(outcome):
     match outcome:
-        case $review:
+        case :review:
             return "flag it and email the customer"
-        case $expired:
+        case :expired:
             return "cancel it"
-        case $approved:
+        case :approved:
             return "approve it"
         case _:
             raise ValueError(outcome)
@@ -39,7 +39,7 @@ for order in (
     Order(total=500, trusted=True, expires_at=now + timedelta(days=1)),
 ):
     outcome = classify(order, now)
-    print(f"{outcome!r:>10}  ->  {describe(outcome)}   # a $ in a string stays a $")
+    print(f"{outcome!r:>10}  ->  {describe(outcome)}   # a :colon in a string stays put")
 
-assert classify(Order(1, True, now), now) is $approved
-print("identity holds:", $ok is $ok, "|", $ok == $ok, "|", $ok is $error)
+assert classify(Order(1, True, now), now) is :approved
+print("identity holds:", :ok is :ok, "|", :ok == :ok, "|", :ok is :error)

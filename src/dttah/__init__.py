@@ -8,6 +8,9 @@ irresponsible anywhere else. Two kinds so far:
   nothing is imported by hand. Tools that read the bytes without the codec see a syntax error.
 - **moji.** `from dttah import moji`: a Numba-style `@jit` that transpiles a typed Python subset
   to Mojo, compiles it, and dispatches through ctypes. Needs the `moji` extra to author kernels.
+
+PYTEST_DONT_REWRITE: dttah.pth imports this package before pytest starts, and dttah ships a
+pytest plugin, so without this marker pytest warns on every run that it cannot rewrite it.
 """
 
 from dttah._codecs import CODECS
