@@ -3,11 +3,12 @@
 """Stress test. A ':ok' here in the docstring must stay a ':ok'."""
 import re
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from dttah.atoms import AmbiguousSliceWarning
 
-failures = []
-def check(label, got, want):
+failures: list[str] = []
+def check(label: str, got: object, want: object) -> None:
     if got != want:
         failures.append(f"{label}: got {got!r}, want {want!r}")
 
@@ -27,7 +28,7 @@ x = 1  # a comment with :colon in it
 # --- Python's own colons, next to atoms --------------------------------------
 n, end = 2, 1
 letters = ["a", "b", "c"]
-def warned(run):
+def warned(run: Callable[[], object]) -> tuple[object, list[str]]:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         return run(), [str(w.message).split(" is ")[0] for w in caught if w.category is AmbiguousSliceWarning]
@@ -65,7 +66,7 @@ check("atom in set", :ok in {:ok, :err}, True)
 check("atom in comprehension", [a.__name__ for a in (:x, :y)], ["x", "y"])
 check("atom in lambda", (lambda: :late)().__name__, "late")
 check("keyword name", :if.__name__, "if")
-def shadowed(atoms): return :ok
+def shadowed(atoms: object) -> object: return :ok
 check("a variable named atoms does not capture atoms", shadowed("not the namespace"), :ok)
 check("made by name at runtime", getattr(__atoms__, "my-atom"), getattr(__atoms__, "my-atom"))
 check("made by name at runtime is the written atom", getattr(__atoms__, "ok"), :ok)
@@ -76,7 +77,7 @@ class Result:
     status: object
     value: int = 0
 
-def route(msg):
+def route(msg: object) -> str:
     match msg:
         case :ok:                          return "value"
         case [:ok, v]:                     return f"seq {v}"
@@ -105,8 +106,8 @@ check("repr", repr(:ok), "\x3aok")
 
 # --- line numbers survive the rewrite -------------------------------------------
 import inspect
-LINENO_OF_THIS_CHECK = 109  # the codec must not insert or remove lines
+LINENO_OF_THIS_CHECK = 110  # the codec must not insert or remove lines
 check("lineno preserved", inspect.currentframe().f_lineno, LINENO_OF_THIS_CHECK)
 
-def test_all():
+def test_all() -> None:
     assert failures == []
