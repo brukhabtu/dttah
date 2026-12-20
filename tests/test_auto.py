@@ -61,11 +61,11 @@ def test_declared_codecs(pyproject: dict[str, object], want: tuple[str, ...]) ->
     assert declared_codecs(pyproject) == want
 
 
-def _run(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _run(cwd: Path, *args: str, bytecode: bool = False) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, *args],
         cwd=cwd,
-        env={"PYTHONPATH": str(cwd), "PYTHONDONTWRITEBYTECODE": "1"},
+        env={"PYTHONPATH": str(cwd)} | ({} if bytecode else {"PYTHONDONTWRITEBYTECODE": "1"}),
         capture_output=True,
         text=True,
         check=False,
@@ -135,8 +135,11 @@ def test_pytest_files_run_without_a_coding_line(tmp_path: Path) -> None:
         "def test_same():\n    assert FROM_CONFTEST is :conf\n\n"
         "def test_count():\n    assert [:ok].count(:err) == 1\n"
     )
-    result = _run(tmp_path, "-m", "pytest", "-q", "-p", "no:cacheprovider")
-    assert "1 failed, 2 passed" in result.stdout, result.stdout + result.stderr
+    # Twice with bytecode on: the first run makes pytest write its cache, the second reads it.
+    for _ in range(2):
+        result = _run(tmp_path, "-m", "pytest", "-q", "-p", "no:cacheprovider", bytecode=True)
+        assert "1 failed, 2 passed" in result.stdout, result.stdout + result.stderr
+    assert list(tmp_path.glob("__pycache__/test_demo*pytest*.pyc"))
     # pytest's assertion rewriting still ran: the failure shows the computed value, which a
     # plain `assert` could not.
     assert "assert 0 == 1" in result.stdout

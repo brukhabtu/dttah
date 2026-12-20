@@ -81,3 +81,20 @@ def test_adding_different_dimensions_raises() -> None:
 
 def test_quantity_is_hashable_and_equal_by_value() -> None:
     assert {UNITS["km"], 1000 * M} == {UNITS["km"]}
+
+
+def test_zero_quantity_is_falsy() -> None:
+    assert not 0 * M
+    assert 2 * M
+
+
+def test_power_zero_is_a_plain_number() -> None:
+    assert M**0 == 1
+    assert type(M**0) is int
+
+
+def test_equality_is_float_equality() -> None:
+    length = (1, 0, 0)
+    seven_tenths_cm, seven_mm = Quantity(0.7 * 0.01, length), Quantity(7 * 0.001, length)
+    assert seven_tenths_cm != seven_mm  # documented: compare within a tolerance
+    assert abs(seven_tenths_cm - seven_mm) < Quantity(1e-9, length)

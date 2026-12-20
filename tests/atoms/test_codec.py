@@ -88,6 +88,8 @@ PYTHON = [
     "y = (x:=a)\n",
     'n = 1\nf"{x:d} {x:>{w}} {x!r:s} {d[:n]}"\n',
     "s = ':ok'  # :ok\n",
+    'n = 1\nprint(f"{a[:n]=} {a[:n]}")\n',
+    'for x in f";",:pass\n',
     "x = {\n    'a'\n    :b\n}\n",
     "x = y if c else lambda:z\n",
     "print(a, sep=':')\n",
@@ -224,7 +226,24 @@ def test_atoms_are_immortal_on_a_free_threaded_build() -> None:
 
 @pytest.mark.skipif(not sys._is_gil_enabled(), reason="with the GIL atoms are left as they are")
 def test_atoms_are_ordinary_objects_with_the_gil() -> None:
-    from dttah.atoms import _namespace
+    from dttah.atoms import _atom, _namespace
 
     assert not sys._is_immortal(_namespace.made_for_the_immortality_test)
-    assert "ctypes" not in sys.modules or _namespace.__set_immortal__ is False
+    assert _atom._set_immortal is False
+
+
+# Names the code that makes atoms itself relies on, plus this package's own.
+SHADOWING = ["sentinel", "globals", "getattr", "callable", "vars", "sys", "warnings", "ctypes",
+             "make", "bound", "TABLE", "AttributeError", "repr", "name", "builtins"]  # fmt: skip
+
+
+@pytest.mark.parametrize("name", SHADOWING)
+def test_an_atom_named_after_something_the_code_uses_is_just_an_atom(name: str) -> None:
+    from dttah.atoms import _namespace
+
+    atom = getattr(_namespace, name)
+    assert (type(atom), repr(atom)) == (sentinel, f":{name}")
+    assert pickle.loads(pickle.dumps(atom)) is atom
+    later = getattr(_namespace, f"made_after_{name}")  # creation still works afterwards
+    assert repr(later) == f":made_after_{name}"
+    assert _namespace.__bound__(3, "never_an_atom_name", False) == 3

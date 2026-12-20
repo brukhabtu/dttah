@@ -117,10 +117,13 @@ distance + time                  # TypeError: cannot add m and s
 
 A decimal number with a unit name directly after it is a quantity: `100m` rewrites to
 `(100*__units__.m)`, so `3m**2` and `-5m` mean what they look like. Quantities are stored in SI
-base units, which makes `1km == 1000m` and `90min == 1.5h` true with no conversion step.
+base units, so `1km` and `1000m` are the same quantity with no conversion step.
 Multiplying and dividing combine dimensions; adding or comparing mismatched ones raises. A
 result with no dimensions left is a plain number, so dividing by a unit is how to read a
 quantity in that unit.
+
+Values are ordinary floats, so `==` is float equality: `0.7cm == 7mm` is `False` for the same
+reason `0.1 + 0.2 == 0.3` is. Compare within a tolerance: `abs(a - b) < 1mm`.
 
 Units so far: `m km cm mm`, `kg g`, `s ms min h`. A number followed by any other name is left
 alone and Python reports its own error. Hex, octal, binary and imaginary literals never take a
@@ -161,7 +164,8 @@ contracts, and the config-to-source-to-native generator pattern.
 .claude-plugin/     plugin manifest and the marketplace catalog (source ".")
 skills/             the moji skills
 src/dttah.pth       registers the codecs at interpreter startup
-src/dttah/atoms/    the atoms experiment: _namespace.py (the builtin), _codec.py (the rewrite)
+src/dttah/atoms/    the atoms experiment: _namespace.py (the builtin, a table of atoms and
+                    nothing else), _atom.py (how atoms are made), _codec.py (the rewrite)
 src/dttah/units/    the units experiment: _quantity.py (the type and unit table), _namespace.py
                     (the builtin), _codec.py (the rewrite)
 src/dttah/moji/     the moji experiment: _jit.py (the library), serializer.py

@@ -13,7 +13,8 @@ Slices are hashable, so with a variable `ok` in scope `d[:ok] = 1` stores under 
 raises nothing. A slice that is exactly `:name`, alone or as one element of an index, is
 therefore guarded: it becomes `x[:__atoms__.__bound__(name, "name", ...)]`, which returns the bound
 unchanged and warns, every time the process reaches it, if `:name` is an atom in this file or
-anywhere in the process.
+anywhere in the process. Slices inside an f-string are left exactly as written, because
+`f"{a[:n]=}"` prints its own source.
 
 Everywhere else the colon keeps the meaning Python gives it, and the positions above are ones
 where plain Python allows no colon at all, so legal Python is not rewritten. Python's own uses
@@ -54,6 +55,8 @@ _BLOCK_OPENERS = frozenset({
 })  # fmt: skip
 _OPEN, _CLOSE = frozenset("([{"), frozenset(")]}")
 _CONSTANTS = frozenset({"None", "True", "False"})
+_STRING_STARTS = frozenset({tokenize.FSTRING_START, tokenize.TSTRING_START})
+_STRING_ENDS = frozenset({tokenize.FSTRING_END, tokenize.TSTRING_END})
 _MATCH_WORDS = frozenset({"match", "case"})  # soft keywords: ordinary names to the tokenizer
 _GUARD = '__atoms__.__bound__({0}, "{0}", {1})'
 
@@ -146,11 +149,18 @@ def _scan(toks: Sequence[tokenize.TokenInfo]) -> tuple[list[_Atom], list[_Atom]]
     # One frame per open bracket, plus the top level: [is a subscript, lambdas awaiting their colon]
     frames: list[list[int]] = [[False, 0]]
     prev: tokenize.TokenInfo | None = None  # last significant token on this logical line
+    in_string = 0  # f-strings and t-strings open, counting nested ones
     first: tokenize.TokenInfo | None = None  # first token of this logical line
     for at, tok in enumerate(toks):
         if tok.type in {tokenize.NL, tokenize.COMMENT}:
             continue
-        if tok.type in {tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT} or tok.string == ";":
+        if tok.type in _STRING_STARTS:
+            in_string += 1
+        elif tok.type in _STRING_ENDS:
+            in_string -= 1
+        if tok.type in {tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT} or (
+            tok.type == tokenize.OP and tok.string == ";"
+        ):
             prev = first = None
             continue
         first = first or tok
@@ -180,6 +190,7 @@ def _scan(toks: Sequence[tokenize.TokenInfo]) -> tuple[list[_Atom], list[_Atom]]
                 atoms.append((tok, name))
             elif (
                 frame[0]
+                and not in_string  # `f"{a[:n]=}"` echoes its source: leave it as written
                 and prev is not None
                 and prev.string in {"[", ","}
                 and _can_be_an_atom(name, tok)

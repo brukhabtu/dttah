@@ -4,6 +4,9 @@ A quantity is stored in SI base units, so `1km == 1000m` and `90min == 1.5h` wit
 conversion step. Multiplying and dividing combine dimensions; adding or comparing quantities
 whose dimensions differ raises. A result with no dimensions left is a plain number: `3km /
 1500m` is `2.0`, which is also how to read a quantity in a unit of your choice.
+
+Values are ordinary floats, so equality is float equality: `0.7cm == 7mm` is False for the same
+reason `0.1 + 0.2 == 0.3` is. Compare within a tolerance, `abs(a - b) < 1mm`.
 """
 
 from dataclasses import dataclass
@@ -85,11 +88,14 @@ class Quantity:
             return Quantity(other / self.value, (-self.dims[0], -self.dims[1], -self.dims[2]))
         return NotImplemented
 
-    def __pow__(self, power: int) -> Quantity:
+    def __pow__(self, power: int) -> Quantity | float:
         if isinstance(power, int):
             d = self.dims
-            return Quantity(self.value**power, (d[0] * power, d[1] * power, d[2] * power))
+            return _collapse(self.value**power, (d[0] * power, d[1] * power, d[2] * power))
         return NotImplemented
+
+    def __bool__(self) -> bool:
+        return bool(self.value)
 
     def __neg__(self) -> Quantity:
         return Quantity(-self.value, self.dims)
@@ -117,9 +123,15 @@ def _alike(left: Quantity, right: object, verb: str) -> Quantity:
     return right
 
 
-def _combine(value: float, left: Dims, right: Dims, sign: int) -> Quantity | float:
-    dims = (left[0] + sign * right[0], left[1] + sign * right[1], left[2] + sign * right[2])
+def _collapse(value: float, dims: Dims) -> Quantity | float:
+    """Return a quantity, or the bare number when no dimension is left."""
     return value if dims == _NONE else Quantity(value, dims)
+
+
+def _combine(value: float, left: Dims, right: Dims, sign: int) -> Quantity | float:
+    return _collapse(
+        value, (left[0] + sign * right[0], left[1] + sign * right[1], left[2] + sign * right[2])
+    )
 
 
 _LENGTH, _MASS, _TIME = (1, 0, 0), (0, 1, 0), (0, 0, 1)

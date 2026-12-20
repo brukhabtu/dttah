@@ -16,7 +16,6 @@ the first conftest.py loads.
 than breaking pytest for every environment that has dttah installed.
 """
 
-import ast
 import functools
 import importlib.util
 import re
@@ -48,22 +47,45 @@ def _codecs_at(rootpath: Path) -> tuple[str, ...]:
     return declared_codecs(tomllib.loads(pyproject.read_text(encoding="utf-8")))
 
 
-type _RewriteTest = Callable[[Path, pytest.Config], tuple[bytes, CodeType]]
+type _RewriteTest = Callable[[Path, pytest.Config], tuple[Any, CodeType]]
 
 _original: _RewriteTest | None = getattr(_pytest_rewrite, "_rewrite_test", None)
 
 
-def _rewrite_test(fn: Path, config: pytest.Config) -> tuple[bytes, CodeType]:
+class _Transformed:
+    """A test file's path, except that reading it gives the codecs' output.
+
+    pytest's own `_rewrite_test` is handed this in place of the path, so the parsing, assert
+    rewriting, compiling and return value are pytest's, in whatever release is installed.
+    """
+
+    def __init__(self, path: Path, data: bytes) -> None:
+        self._path, self._data = path, data
+
+    def read_bytes(self) -> bytes:
+        return self._data
+
+    def __fspath__(self) -> str:
+        return str(self._path)
+
+    def __str__(self) -> str:
+        return str(self._path)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._path, name)
+
+
+def _rewrite_test(fn: Path, config: pytest.Config) -> tuple[Any, CodeType]:
     assert _original is not None
     source = fn.read_bytes()
     codecs = tuple(c for c in _codecs_at(config.rootpath) if re.search(CODECS[c][2], source))
     if not codecs:
         return _original(fn, config)
     text = _auto.apply(codecs, source)
-    tree = ast.parse(text, filename=str(fn))
-    _pytest_rewrite.rewrite_asserts(tree, text.encode(), str(fn), config)
-    code = compile(tree, str(fn), "exec", dont_inherit=True)
-    return importlib.util.source_hash(source), code
+    stamp, code = _original(_Transformed(fn, text.encode()), config)  # type: ignore[arg-type]
+    # pytest caches on this stamp. Where it is a hash of the source, it must be the hash of the
+    # file as it is on disk, or the cached bytecode would never be found valid again.
+    return (importlib.util.source_hash(source) if isinstance(stamp, bytes) else stamp), code
 
 
 @pytest.hookimpl(tryfirst=True)
