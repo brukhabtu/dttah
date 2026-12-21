@@ -6,10 +6,11 @@ Two ways in for a syntax, same transforms. `# coding: <name>` goes through the c
 registered here and works for any file. Comment-free mode goes through the loader patch at the
 bottom and works for modules of packages that opted in (see `dttah.suga_suga._auto`).
 
-One way out for rewritten code: the builtin `__suga__`. Code that has been rewritten runs later
+One way out for rewritten code, by default: the builtin `__suga__`. Code that has been rewritten runs later
 from cached bytecode, in a process where nothing has looked for plugins, so whatever it reads
 must already be there. `__suga__.<package>` is the module `<package>.__suga__`, imported the
-first time it is read.
+first time it is read. A plugin that wants a builtin of its own instead has to be imported at
+startup, from a `.pth` file of its own that calls `bind`.
 """
 
 import builtins
@@ -93,6 +94,40 @@ def _names_of(package: str) -> ModuleType:
     return module
 
 
+def bind(package: str) -> None:
+    """Bind the builtins the plugin `package` declares; for that plugin's own `.pth` file.
+
+    The line in the `.pth` is `import dttah.suga_suga; dttah.suga_suga.bind("<package>")`.
+    It runs in every interpreter of the environment, before anything looks for plugins, and
+    imports the plugin's package and each module it binds, so keep those small.
+
+    Whatever those imports compile is compiled as plain Python. Rewriting it would mean
+    looking for plugins, and that imports this very plugin while it is half-imported.
+
+    Raises:
+        ValueError: a name is not spelled `__name__`, or is already a builtin.
+    """
+    global _binding
+    _binding += 1
+    try:
+        declared = importlib.import_module(package).CODEC.builtins
+        modules = {name: importlib.import_module(module) for name, module in declared.items()}
+    finally:
+        _binding -= 1
+    for name, module in modules.items():
+        if not (name.startswith("__") and name.endswith("__") and name.strip("_")):
+            raise ValueError(
+                f"{package} asks for the builtin {name!r}. A plugin's builtin is spelled "
+                f"__name__, so that it cannot stand in for anything a program names itself"
+            )
+        if getattr(builtins, name, module) is not module:
+            raise ValueError(
+                f"{package} asks for the builtin {name!r}, which is already bound to "
+                f"something else; binding it again would replace that for every program"
+            )
+        setattr(builtins, name, module)
+
+
 # A module, not an instance of a class written here. On a free-threaded build every read of
 # an ordinary object updates its reference count, and threads reading one shared object queue
 # on it: eight threads each ran 170 times slower than one. Python does not count references
@@ -108,13 +143,14 @@ setattr(builtins, NAMES, _names)
 # are ruled out before anything else: deciding whether to rewrite imports both, and rewriting
 # them while they are half-imported would recurse.
 _SKIP = sys.stdlib_module_names | {"dttah"}
+_binding = 0  # how many calls to `bind` are importing a plugin right now
 _compile = _bootstrap_external.SourceFileLoader.source_to_code
 
 
 def _source_to_code(
     self: _bootstrap_external.SourceFileLoader, data: Any, path: Any, *args: Any, **kwargs: Any
 ) -> CodeType:
-    if type(data) is bytes and self.name.partition(".")[0] not in _SKIP:
+    if type(data) is bytes and not _binding and self.name.partition(".")[0] not in _SKIP:
         data = _auto.rewrite(self.name, str(path), data)
     return _compile(self, data, path, *args, **kwargs)
 

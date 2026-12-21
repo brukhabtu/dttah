@@ -23,32 +23,45 @@ was rewritten, because it is cached as bytecode and next runs in a process that 
 nothing and looked for no plugin. Reading through the builtin needs neither, costs a plugin
 nothing at startup, and is one attribute read more than a builtin of the plugin's own.
 
+That one read can be bought back. A plugin may declare builtins of its own in `Codec` and
+ship a `.pth` file that calls `bind` at interpreter startup. It is not the default because
+the plugin then costs startup time in every interpreter of the environment, whether or not
+the syntax is used, and its project has to install the `.pth`.
+
 `Codec` is defined here, in the one module startup has to load anyway, and is a plain class,
 not the usual frozen dataclass, on purpose: this runs on every interpreter launch, and
 `import dataclasses` costs 4 ms there. The sniff is regex source, not a compiled pattern, for
 the same reason: `re` loads on first use.
 """
 
-lazy from collections.abc import Iterable  # annotations only; never resolved at startup
+lazy from collections.abc import Iterable, Mapping  # annotations only; never resolved at startup
 
 lazy from dttah.suga_suga._auto import PluginError, codecs
+lazy from dttah.suga_suga._register import bind
 lazy from dttah.suga_suga._splice import Edit, splice
 
-__all__ = ["Codec", "Edit", "PluginError", "codecs", "splice"]
+__all__ = ["Codec", "Edit", "PluginError", "bind", "codecs", "splice"]
 
 
 class Codec:
     """One syntax: its name, where its rewrite lives, and the spellings it takes for itself."""
 
-    __slots__ = ("claims", "name", "sniff", "transform")
+    __slots__ = ("builtins", "claims", "name", "sniff", "transform")
 
     name: str
     transform: str
     sniff: bytes
     claims: frozenset[str]
+    builtins: Mapping[str, str]
 
     def __init__(
-        self, name: str, *, transform: str, sniff: bytes, claims: Iterable[str] = ()
+        self,
+        name: str,
+        *,
+        transform: str,
+        sniff: bytes,
+        claims: Iterable[str] = (),
+        builtins: Mapping[str, str] | None = None,
     ) -> None:
         """Describe a syntax.
 
@@ -58,8 +71,13 @@ class Codec:
         it does not match is compiled untouched, and a file it matches by accident only costs
         one run of the transform. `claims` are the spellings this syntax takes for itself, such as each suffix a number
         may carry. Two codecs that claim the same one cannot both be given to a file.
+        `builtins` is for the plugin that will not pay the attribute read through `__suga__`:
+        it maps each builtin name its rewritten code reads, such as `__atoms__`, to the module
+        to bind there. Declaring them binds nothing. The plugin's project must also install a
+        `.pth` file that calls `bind` at interpreter startup; leave this out unless it does.
         """
         self.name = name
         self.transform = transform
         self.sniff = sniff
         self.claims = frozenset(claims)
+        self.builtins = builtins or {}

@@ -10,7 +10,7 @@ from types import ModuleType
 import pytest
 
 import dttah.suga_suga
-from dttah.suga_suga import Codec, PluginError
+from dttah.suga_suga import Codec, PluginError, bind
 from dttah.suga_suga._auto import clashes, combined
 
 NAMES: ModuleType = builtins.__suga__  # type: ignore[attr-defined]
@@ -39,7 +39,7 @@ def _codec(name: str, **more: object) -> Codec:
 
 def test_combined_keeps_the_order_the_plugins_were_found_in() -> None:
     found = [("b_pkg", _codec("beta")), ("a_pkg", _codec("alpha"))]
-    assert list(combined(found)) == ["beta", "alpha"]
+    assert list(combined(found, {})) == ["beta", "alpha"]
 
 
 @pytest.mark.parametrize(
@@ -47,11 +47,33 @@ def test_combined_keeps_the_order_the_plugins_were_found_in() -> None:
     [
         ([("one", _codec("same")), ("two", _codec("same"))], "'same': one and two"),
         ([("pkg", _codec("plugins"))], "entry-point group plugins are found by"),
+        (
+            [("pkg", _codec("loud", builtins={"__loud__": "pkg.names"}))],
+            "pkg declares the builtin '__loud__', but it is not bound to pkg.names",
+        ),
+        (
+            [("pkg", _codec("quiet", builtins={"__quiet__": "pkg.names"}))],
+            "pkg declares the builtin '__quiet__', but it is not bound to pkg.names",
+        ),
+        (
+            [
+                ("one", _codec("first", builtins={"__taken__": "one.names"})),
+                ("two", _codec("second", builtins={"__taken__": "one.names"})),
+            ],
+            "one and two both declare the builtin '__taken__'",
+        ),
     ],
 )
 def test_combined_refuses(found: list[tuple[str, Codec]], message: str) -> None:
+    # As the interpreter stands: `__quiet__` belongs to another module, `__loud__` to nobody.
+    bound = {"__quiet__": "elsewhere.names", "__taken__": "one.names"}
     with pytest.raises(PluginError, match=message):
-        combined(found)
+        combined(found, bound)
+
+
+def test_combined_accepts_a_builtin_that_is_bound_to_its_module() -> None:
+    found = [("pkg", _codec("loud", builtins={"__loud__": "pkg.names"}))]
+    assert list(combined(found, {"__loud__": "pkg.names"})) == ["loud"]
 
 
 def test_clashes_names_each_spelling_two_codecs_claim() -> None:
@@ -64,11 +86,6 @@ def test_clashes_names_each_spelling_two_codecs_claim() -> None:
     )
     assert clashes([metres, hours]) == ()
     assert clashes([_codec("plain"), metres]) == ()
-
-
-def test_a_codec_cannot_ask_for_a_builtin_of_its_own() -> None:
-    with pytest.raises(TypeError):
-        _codec("loud", builtins={"__loud__": "pkg"})
 
 
 @pytest.fixture
@@ -114,3 +131,62 @@ def test_the_builtin_has_nothing_for_a_package_without_the_module() -> None:
 def test_the_builtin_imports_nothing_for_a_dunder_name(name: str) -> None:
     with pytest.raises(AttributeError):
         getattr(NAMES, name)
+
+
+@pytest.fixture
+def plugin_with_builtins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[ModuleType, ModuleType]]:
+    """Stand in for an installed plugin; give its package and the module it wants bound."""
+    package = ModuleType("suga_test_binder")
+    names = ModuleType("suga_test_binder.names")
+    monkeypatch.setitem(sys.modules, "suga_test_binder", package)
+    monkeypatch.setitem(sys.modules, "suga_test_binder.names", names)
+    before = dict(vars(builtins))
+    yield package, names
+    for name in set(vars(builtins)) - set(before):
+        delattr(builtins, name)
+
+
+def test_bind_binds_each_builtin_a_plugin_declares(
+    plugin_with_builtins: tuple[ModuleType, ModuleType],
+) -> None:
+    package, names = plugin_with_builtins
+    vars(package)["CODEC"] = _codec(
+        "binder", builtins={"__suga_test_binder__": "suga_test_binder.names"}
+    )
+    bind("suga_test_binder")
+    assert builtins.__suga_test_binder__ is names  # type: ignore[attr-defined]
+    bind("suga_test_binder")  # a second .pth line, or a second site directory, changes nothing
+
+
+def test_bind_does_nothing_for_a_plugin_that_declares_no_builtins(
+    plugin_with_builtins: tuple[ModuleType, ModuleType],
+) -> None:
+    package, _ = plugin_with_builtins
+    vars(package)["CODEC"] = _codec("binder")
+    before = set(vars(builtins))
+    bind("suga_test_binder")
+    assert set(vars(builtins)) == before
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("print", "is spelled __name__"),
+        ("shout", "is spelled __name__"),
+        ("__shout", "is spelled __name__"),
+        ("____", "is spelled __name__"),
+        ("__import__", "already bound to something else"),
+        ("__suga__", "already bound to something else"),
+    ],
+)
+def test_bind_refuses_a_name_it_should_not_take(
+    plugin_with_builtins: tuple[ModuleType, ModuleType], name: str, message: str
+) -> None:
+    package, _ = plugin_with_builtins
+    vars(package)["CODEC"] = _codec("binder", builtins={name: "suga_test_binder.names"})
+    taken = getattr(builtins, name, None)
+    with pytest.raises(ValueError, match=message):
+        bind("suga_test_binder")
+    assert getattr(builtins, name, None) is taken

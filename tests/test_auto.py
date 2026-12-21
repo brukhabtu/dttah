@@ -115,18 +115,31 @@ def _dist(root: Path, name: str, entry_points: str) -> None:
 
 
 def _plugin(
-    root: Path, package: str, codec: str, *, claims: str = "()", names: bool = True
+    root: Path,
+    package: str,
+    codec: str,
+    *,
+    claims: str = "()",
+    names: bool = True,
+    builtin: str | None = None,
 ) -> None:
-    """Write a project that supplies a plugin: `<<codec>>` becomes `__suga__.<package>.CODEC`."""
+    """Write a project that supplies a plugin: `<<codec>>` becomes `__suga__.<package>.CODEC`.
+
+    With `builtin`, the plugin declares that builtin name and its rewritten code reads it
+    instead: `<<codec>>` becomes `<builtin>.CODEC`. Binding it is the caller's to arrange.
+    """
     root.mkdir(exist_ok=True)
     (root / package).mkdir()
+    builtins = f'{{"{builtin}": "{package}.__suga__"}}' if builtin else "None"
     (root / package / "__init__.py").write_text(
         "from dttah.suga_suga import Codec\n\n"
-        f'CODEC = Codec("{codec}", transform="{package}._codec", sniff=rb"<<", claims={claims})\n'
+        f'CODEC = Codec("{codec}", transform="{package}._codec", sniff=rb"<<", claims={claims}, '
+        f"builtins={builtins})\n"
     )
+    reads = builtin or f"__suga__.{package}"
     (root / package / "_codec.py").write_text(
         "def transform(text):\n"
-        f'    return text.replace("<<" + "{codec}>>", "__suga__.{package}.{codec.upper()}")\n'
+        f'    return text.replace("<<" + "{codec}>>", "{reads}.{codec.upper()}")\n'
     )
     if names:
         (root / package / "__suga__.py").write_text(f'{codec.upper()} = "{codec.upper()}"\n')
@@ -263,6 +276,61 @@ def test_cached_bytecode_runs_without_looking_for_plugins(tmp_path: Path) -> Non
     assert (cold.returncode, cold.stdout) == (0, "SHOUT True\n"), cold.stderr
     warm = _run(tmp_path, "-c", run, bytecode=True)
     assert (warm.returncode, warm.stdout) == (0, "SHOUT False\n"), warm.stderr
+
+
+def _environment_with(tmp_path: Path, pth: str | None) -> tuple[Path, str]:
+    """Make an environment holding a plugin that declares the builtin `__shout__`.
+
+    `pth` is the line of the plugin's own `.pth` file, or None to install none. Unlike a
+    directory on PYTHONPATH, an environment's site-packages has its `.pth` files run at
+    startup, which is what is under test. Return the site-packages directory and the python.
+    """
+    prefix = tmp_path / "env"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(prefix)], check=True)
+    ours = sysconfig.get_paths()["purelib"]
+    (site_packages,) = prefix.glob("lib/python*/site-packages")
+    (site_packages / "_borrowed.pth").write_text(f"import site; site.addsitedir({ours!r})\n")
+    _plugin(site_packages, "shouting", "shout", builtin="__shout__")
+    if pth is not None:
+        (site_packages / "shouting.pth").write_text(pth + "\n")
+    return site_packages, str(prefix / "bin" / "python")
+
+
+def _python(python: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([python, *args], capture_output=True, text=True, check=False, env={})
+
+
+BIND = 'import dttah.suga_suga; dttah.suga_suga.bind("shouting")'
+
+
+def test_a_plugin_can_bind_a_builtin_of_its_own_from_its_pth(tmp_path: Path) -> None:
+    site_packages, python = _environment_with(tmp_path, BIND)
+    _written_in(site_packages, "lab", "import lab.words\n", "shout")
+    (site_packages / "lab" / "words.py").write_text("print(<<shout>>, __shout__.__name__)\n")
+    for _ in range(2):  # the second run loads lab.words from its .pyc, with no rewrite
+        result = _python(python, "-m", "lab")
+        assert (result.returncode, result.stdout) == (0, "SHOUT shouting.__suga__\n"), result.stderr
+    assert list((site_packages / "lab" / "__pycache__").glob("words.*.pyc"))
+
+
+def test_a_plugin_that_declares_a_builtin_and_installs_no_pth_raises(tmp_path: Path) -> None:
+    site_packages, python = _environment_with(tmp_path, None)
+    _written_in(site_packages, "lab", "print(<<shout>>)\n", "shout")
+    result = _python(python, "-m", "lab")
+    assert result.returncode != 0
+    assert (
+        "PluginError: shouting declares the builtin '__shout__', but it is not bound to "
+        "shouting.__suga__ in this interpreter" in result.stderr
+    )
+
+
+def test_a_plugin_that_binds_a_builtin_is_imported_at_startup(tmp_path: Path) -> None:
+    # The price of this path, and why it is not the default: compare the test above that
+    # finds no plugin imported at startup.
+    _, python = _environment_with(tmp_path, BIND)
+    loaded = "import sys; print(sorted(m for m in sys.modules if m.startswith('shouting')))"
+    result = _python(python, "-c", loaded)
+    assert result.stdout == "['shouting', 'shouting.__suga__']\n", result.stderr
 
 
 def test_two_plugins_claiming_one_suffix_raise_in_a_file_given_both(tmp_path: Path) -> None:

@@ -22,6 +22,7 @@ This module is imported only when a file is about to be compiled, so nothing her
 anything at interpreter startup or on a warm bytecode cache.
 """
 
+lazy import builtins
 lazy import importlib
 lazy import importlib.metadata
 lazy import importlib.util
@@ -51,15 +52,19 @@ class PluginError(Exception):
     """A plugin cannot be used, or two of them cannot be used together."""
 
 
-def combined(found: Iterable[tuple[str, Codec]]) -> dict[str, Codec]:
+def combined(found: Iterable[tuple[str, Codec]], bound: Mapping[str, str]) -> dict[str, Codec]:
     """Return the codecs `found`, by name; each comes with the package that supplied it.
+
+    `bound` says which module each builtin name is bound to in this interpreter.
 
     Raises:
         PluginError: a codec takes a name already in use, or the name that is this mechanism's
-            own entry-point group.
+            own entry-point group; or it declares a builtin another plugin declares, or one
+            that is not bound to its module.
     """
     registry: dict[str, Codec] = {}
     owner: dict[str, str] = {}
+    builtin_owner: dict[str, str] = {}
     for package, codec in found:
         if codec.name in registry:
             raise PluginError(
@@ -72,6 +77,22 @@ def combined(found: Iterable[tuple[str, Codec]]) -> dict[str, Codec]:
                 f"{package} names its codec {codec.name!r}, but {PLUGIN_GROUP!r} is the "
                 f"entry-point group plugins are found by; choose another name"
             )
+        for name, module in codec.builtins.items():
+            if name in builtin_owner:
+                raise PluginError(
+                    f"{builtin_owner[name]} and {package} both declare the builtin {name!r}. A "
+                    f"builtin is one name for every program in the interpreter, so it can "
+                    f"belong to only one plugin; uninstall one of them"
+                )
+            if bound.get(name) != module:
+                raise PluginError(
+                    f"{package} declares the builtin {name!r}, but it is not bound to {module} "
+                    f"in this interpreter. A plugin's builtins are bound at startup by a .pth "
+                    f"file its project installs, holding the line "
+                    f'`import dttah.suga_suga; dttah.suga_suga.bind("{package}")`. Without it, '
+                    f"code rewritten to read {name!r} would fail when run from cached bytecode"
+                )
+            builtin_owner[name] = package
         registry[codec.name] = codec
         owner[codec.name] = package
     return registry
@@ -117,7 +138,12 @@ def codecs() -> Mapping[str, Codec]:
             entry_points = importlib.metadata.entry_points()
             packages = sorted({ep.value for ep in entry_points.select(group=PLUGIN_GROUP)})
             plugins = [(package, importlib.import_module(package)) for package in packages]
-            registry = combined((package, module.CODEC) for package, module in plugins)
+            bound = {
+                name: value.__name__
+                for name, value in vars(builtins).items()
+                if isinstance(value, type(sys))
+            }
+            registry = combined(((package, module.CODEC) for package, module in plugins), bound)
             _plugin_directories.extend(
                 os.path.dirname(module.__file__) for _, module in plugins if module.__file__
             )

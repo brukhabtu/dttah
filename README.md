@@ -76,6 +76,9 @@ Wherever that project is installed, `# coding: units` works too.
   `:ok` to `__suga__.atoms.ok` and keeps its table in `atoms/__suga__.py`; a unit literal calls
   `__suga__.quantities.literal`. A plugin costs nothing at startup and cannot take a builtin
   name another plugin wants. The price is one attribute read, about 3 ns, on every use.
+- **A builtin of its own, if it pays for it.** A plugin can have that read back by binding
+  its own builtin at startup from a `.pth` file. It is not the default, and neither example
+  does it; see "A builtin of the plugin's own" below for the steps and the cost.
 - **One name, one syntax.** Two plugins with the same name raise `PluginError`.
 - **One suffix, one meaning.** A plugin lists the spellings it takes for itself in
   `Codec(claims=...)`; for units, each suffix. A file given two codecs that claim the same one
@@ -204,6 +207,59 @@ your own that tells it three things; `examples/atoms` and `examples/units` are t
 
 Then name the package under `dttah.plugins` in the project's `pyproject.toml`, as above. Test
 the transform in plain Python, and keep one test file written in the syntax itself.
+
+### A builtin of the plugin's own
+
+Optional, and not the default. Reading through `__suga__` costs one attribute read more than
+reading a builtin. A plugin whose rewritten code sits in hot loops can bind a builtin of its
+own instead. Measured on the atoms plugin, changed this way in a scratch copy:
+
+| | Through `__suga__` (default) | Own builtin |
+|---|---|---|
+| One atom read | 6.3 ns | 3.6 ns |
+| Interpreter startup, every launch | nothing | 0.18 ms |
+| Needs a `.pth` file installed | no | yes |
+
+The startup time is paid by every interpreter in an environment that has the plugin
+installed, whether or not the program uses the syntax, which is why this is opt-in. Three
+steps, shown for a plugin whose package is `atoms`:
+
+1. Declare the builtin, and have the rewrite read it (`__atoms__.ok` in place of
+   `__suga__.atoms.ok`):
+
+   ```python
+   CODEC = Codec(
+       "atoms",
+       transform="atoms._codec",
+       sniff=rb"...",
+       builtins={"__atoms__": "atoms.__suga__"},   # the name, and the module bound to it
+   )
+   ```
+2. Add `atoms.pth` at the root of the project, holding one line:
+
+   ```
+   import dttah.suga_suga; dttah.suga_suga.bind("atoms")
+   ```
+3. Install it at the root of site-packages. With hatchling:
+
+   ```toml
+   [tool.hatch.build.targets.wheel.force-include]
+   "atoms.pth" = "atoms.pth"
+   ```
+
+What to know before choosing it:
+
+- **The name.** It must be spelled `__name__`, and `bind` refuses one that is already a
+  builtin. Two plugins that declare the same builtin raise `PluginError`.
+- **A missing `.pth`.** Declaring a builtin binds nothing. If the `.pth` did not run, the
+  plugin raises `PluginError` the first time a file is compiled, and code run from cached
+  bytecode fails with `NameError`. A directory on `PYTHONPATH` does not run `.pth` files; only
+  site-packages does.
+- **What it imports.** `bind` imports the plugin's package and each module it binds, in every
+  interpreter, so keep them small and their other imports lazy. Everything imported while
+  binding is compiled as plain Python, never rewritten.
+- **A failure at startup is quiet.** Python reports an error in a `.pth` line on stderr and
+  carries on, so a broken line shows up later as the missing `.pth` case above.
 
 ## Developing
 
