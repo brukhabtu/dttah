@@ -9,7 +9,6 @@ in the entry-point group `dttah.plugins`, which is how the framework finds it.
 """
 
 from dttah.suga_suga import Codec
-
 from quantities._quantity import UNITS, DimensionError, Quantity, literal
 
 __all__ = ["CODEC", "UNITS", "DimensionError", "Quantity", "literal"]

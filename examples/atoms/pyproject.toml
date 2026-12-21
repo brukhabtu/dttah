@@ -1,14 +1,19 @@
 [project]
-name = "orders"
+name = "atoms"
 version = "0.1.0"
-description = "A dttah example: order outcomes as atoms."
+description = "A dttah example: an atoms plugin, and order outcomes written with it."
 readme = "README.md"
 requires-python = ">=3.15"
 license = "Apache-2.0"
 dependencies = ["dttah"]
 
-# This is the whole opt-in: every module of the `orders` package is written in the atoms syntax,
-# with no `# coding:` line. Under pytest the tests and their helpers get it too.
+# The plugin: `atoms` holds a syntax named `atoms` for dttah's suga suga framework, and the table
+# its rewritten code reads from. dttah itself knows nothing about atoms.
+[project.entry-points."dttah.plugins"]
+atoms = "atoms"
+
+# The opt-in: every module of the `orders` package is written in that syntax, with no
+# `# coding:` line. Under pytest the tests and their helpers get it too.
 [project.entry-points."dttah.atoms"]
 orders = "orders"
 
@@ -17,7 +22,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["orders"]
+packages = ["atoms", "orders"]
 
 [dependency-groups]
 dev = ["pytest>=8"]
